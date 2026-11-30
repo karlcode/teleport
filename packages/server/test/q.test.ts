@@ -86,7 +86,7 @@ describe('q help', () => {
     expect([names('read'), names('measure'), names('change')]).toEqual([
       ['status', 'devices', 'device', 'errors', 'network', 'guide', 'history', 'report'],
       ['capture', 'probe', 'styles', 'playback', 'survey', 'advise'],
-      ['trial', 'keys', 'hear', 'keymap', 'eval', 'verify', 'try', 'replay', 'shim', 'reserve', 'release', 'clear'],
+      ['trial', 'swap', 'keys', 'hear', 'keymap', 'eval', 'drm', 'verify', 'try', 'replay', 'shim', 'reserve', 'release', 'clear'],
     ]);
   });
 
@@ -102,11 +102,13 @@ describe('q help', () => {
       'styles',
       'guide [words...]',
       'trial [file] [--spec json]',
+      'swap [file] [with] [--from from] [--to to] [--off] [--find find]',
       'keys <sequence...>',
       'hear [seconds] [--forget]',
       'keymap [key] [code]',
       'eval <expression...>',
       'playback',
+      'drm [state] [--probe]',
       'survey [label...] [--speed] [--capture n] [--verify] [--out out]',
       'verify [only...]',
       'try [what...] [--runs n] [--keys keys]',

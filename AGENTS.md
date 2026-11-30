@@ -706,11 +706,13 @@ mistyped command or flag gets a suggestion (`tlpt: no command cpature; did you m
 | `styles` | What the device's engine drops from the app's style sheets: selectors it can't parse, which lose the whole rule, and declarations it doesn't know, each with the file and line it is first on and how often it is used. The laptop reads the sheets itself and asks the engine only about each distinct selector and declaration. |
 | `guide [words]` | What is worth trying on a device, for agents. See [The guide](#the-guide). Answers without a device. |
 | `trial <file>` or `trial --spec <json>` | Runs a trial and compares its variants. See [Trials](#trials). |
+| `swap <file> <other>`, `swap <file> --from text --to text`, `swap --find text`, `swap`, `swap --off` | Answers a file the app loads with another one, or replaces text in it, and reloads the devices. See [Swaps](#swaps-another-version-of-a-library-without-a-rebuild). |
 | `keys <k> <k> ...` | Presses remote keys on the device in order: `up down left right ok back 0-9 red green yellow blue play pause stop rewind forward`. Key codes follow the device's platform, read from its user agent, or what its own remote was heard sending. `ok` does what a real Enter does by default: a keypress, then a click on a focused button or link the page didn't cancel. |
 | `keymap [key] [code]` | What each remote key sends on this kind of device, and which were set by hand or heard. With a key and a code (`keymap ok 195`, `keymap ok GamepadA`), that key sends it from now on, for every device of the platform; `reset` puts it back. |
 | `hear [seconds] [--forget]` | Listens in the page (10 s by default, up to 60) and names every key press and controller button it hears: which remote key it is, whether the device or teleport pressed it, and what the page did with it. A key the device sends differently from teleport (a controller's `GamepadA` 195 for OK) is kept for that platform and sent from then on; `--forget` forgets them first. See [Remote mode](#remote-mode). |
 | `eval <es5>` | Runs an expression in the page and returns its value. The engine may be ES5 only. |
 | `playback` | What is playing now: each video and audio element, the player library (Shaka, hls.js, dash.js, video.js) with its tracks, stats and DRM, the title, and the manifest's ladder, read on the laptop. Then the risks: codecs the device refused, codec switches it can't make, a ladder above the screen. |
+| `drm [on \| off] [--probe]` | What the app asked EME for, what it got, and what the device could have given, side by side, with each gap flagged. See [DRM](#drm-what-the-device-can-do-what-the-app-asked-for-what-it-got). |
 | `survey [label] [--verify] [--speed]` | Everything at once, saved under `~/.local/share/teleport/devices/<model>/<time>-<title>/`: every probe, a capture, the network log, errors, dropped CSS, the playback read, the player's live configuration (licence servers and headers reduced to names), and every request the page made according to the engine's resource timing (query values dropped). Writes `raw/*.json`, `advice.json`, `README.md` and `report.html`. Storage values, tokens and signed URLs are blanked. |
 | `try [what...] [--runs n] [--keys k,k]` | Flips one thing and measures it both ways, with nothing to write; see [Try](#try). |
 | `replay [save name \| name \| last] [--seconds n]` | Keeps a journey through the app with the remote, and presses it again in its rhythm while capturing. See [Replay](#replay-a-journey-pressed-again). |
@@ -790,7 +792,8 @@ spec are sent as their source. Everything inside runs on the device, so it is ES
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | `"trial"` | Shown in the report. |
-| `variants` | array, 1 to 8 | required | What to try. Each: `name`, `html`, `scripts`, `before`, `setup`, `vars`. |
+| `variants` | array, 1 to 8 | required | What to try. Each: `name`, `html`, `scripts`, `before`, `setup`, `vars`, `swap`. |
+| `swap` (in a variant) | `[{ file, with }]` or `[{ file, from, to }]`, up to 8 | `[]` | Files the app loads answered with others for this variant's runs, as [`swap`](#swaps-another-version-of-a-library-without-a-rebuild) does. `with` is a path (relative to the trial file), a URL or `name@version`. Makes `where` `"app"`. |
 | `html` | string | `""` | Written into the frame's body first. Variant `html` is appended to the trial's. |
 | `scripts` | string[] | `[]` | Loaded in order before `setup`: asset names (see `assets`), paths on the app's server, or http(s) URLs. Trial scripts come before a variant's. |
 | `before` | ES5 | `""` | Runs in the frame before its scripts load, such as deleting a native global so a polyfill installs. |
@@ -806,7 +809,7 @@ spec are sent as their source. Everything inside runs on the device, so it is ES
 | `assets` | `{ name: path or URL }` | `{}` | Files, folders and URLs the laptop serves to the device for this trial under unguessable paths, with CORS and byte ranges. A trailing slash serves a folder or URL prefix. Relative paths resolve against the trial file. |
 | `better` | `{ metric: "lower" or "higher" }` | from the profile | Which way is better, for your own metrics. |
 | `profile` | boolean | `true` | Measure the profile in every run. |
-| `where` | `"frame"` or `"page"` | `"frame"` | A fresh blank frame over the page, or the page itself. |
+| `where` | `"frame"`, `"page"` or `"app"` | `"frame"`, `"app"` with a swap | A fresh blank frame over the page, the page itself, or the app's own page (the address the device is on) loaded afresh in a frame for each run, so its load is measured; `before`, `scripts` and `setup` run in it once it has loaded. |
 
 The whole trial has 270 s to answer; past that it stops and says so. Variant `before`, `setup` and
 `html` are added to the trial-level ones, so what every variant shares is written once.
@@ -878,6 +881,7 @@ what it costs the device.
 | `storage` | localStorage and sessionStorage entries with sizes, cookies, IndexedDB databases and stores, Cache Storage, service workers, quota | Reads every stored value, opens each database read-only |
 | `dom` | Element count, depth, counts by tag, the largest and the widest subtree | Walks every node once |
 | `focus` | The focused element, by DOM focus and by the focus class, with its box | Two selector queries and one box read |
+| `drm` | Per key system (Widevine, PlayReady and its `.recommendation`, `.hardware` and `.software` names, ClearKey, FairPlay): video and audio robustness granted per codec (AVC, HEVC, VP9, AV1; AAC, E-AC-3, AC-3, Opus), `encryptionScheme` cenc and cbcs (`ignored` where the engine grants without saying a scheme back), persistent licences, a distinctive identifier, init data types, and HDCP through `MediaKeys.getStatusForPolicy`. Prefixed EME (Chromium 38): `canPlayType` with each key system. See [DRM](#drm-what-the-device-can-do-what-the-app-asked-for-what-it-got) | About 30 key system requests, one at a time, each with a 6 s timeout, and one `MediaKeys` for HDCP; 45 s at most |
 | `speed` | How long four fixed pieces of work take, each the median of up to five runs: `js` (arithmetic and array work), `json` (stringify and parse of a 2,000-item list), `dom` (2,000 elements made, attached and removed), `layout` (200 forced layouts of 500 boxes). With `laptop`: the same `js` and `json` work timed on this laptop | Holds the page for a second or more, in a hidden frame of its own |
 
 ### How fast is this device: `probe speed`
@@ -954,6 +958,117 @@ with the pause before the next (held between 60 ms and 10 s), as remote keys: a 
 remote key is left out. Tapes are plain JSON in `~/.local/share/teleport/replays/`. A capture is at
 most 10 s, so a longer journey is measured for its first 10 s, and says so. Each replay is a line in
 the journal; `history` lists them side by side.
+
+## DRM: what the device can do, what the app asked for, what it got
+
+Two readings, neither tied to a player library: both sit on the browser's own EME API.
+
+```sh
+tlpt probe drm      # the device's matrix: robustness per key system and codec, schemes, sessions, HDCP
+tlpt drm on         # load the EME recorder ahead of the app, and reload the devices
+tlpt drm            # three columns: what the device can, what the app asked, what it got
+tlpt drm off
+```
+
+`probe drm` asks `requestMediaKeySystemAccess` once per key system with every codec at no
+robustness: what it grants says which codecs and init data types it takes. For each key system that
+answers, it asks once per robustness level, video and audio apart, each request carrying every codec
+the system took, so a level is read for all codecs at once. Then cenc and cbcs, persistent licences
+and a required distinctive identifier, one request each, and HDCP 1.0 to 2.3 through one `MediaKeys`
+where the engine has `getStatusForPolicy`. Requests go one at a time, each with a 6 s timeout, and
+the probe answers with what it has at 45 s. An engine from before `encryptionScheme` grants a request
+without saying the scheme back: that reads `ignored`, never yes. On a device that allows one CDM
+instance at a time, run it before playing anything: the HDCP check makes a `MediaKeys` of its own.
+
+`drm on` loads a recorder on every page tlpt serves, after the agent and ahead of the app, and reloads
+the devices, because a player asks for its keys as the page starts. Each method it wraps calls the
+engine's own first and returns exactly what the engine returned; it takes its note afterwards, in a
+helper that catches. It records `requestMediaKeySystemAccess` (the configurations passed, the one
+granted, or the error), `createMediaKeys`, `setServerCertificate`, `setMediaKeys`, `createSession` with
+its type, `generateRequest` with its init data type and the first 1 KB of init data, `update`, `load`,
+licence messages and `keystatuseschange` with the statuses, each with the device's time. From
+MediaSource it records the types passed to `addSourceBuffer`, and reads the first 4 KB of the first 8
+appends to each SourceBuffer for a `schm` box: the scheme the stream is encrypted with. Prefixed EME
+(`webkitGenerateKeyRequest`, `canPlayType` with a key system) is recorded too. It keeps 200 calls a
+page. It is 6.6 KB (2.4 KB gzip) and installs in 3.4 ms on Chromium 38 (x64 in Docker, one CPU) and
+0.1 ms on Chrome 157 (median of 7, in a fresh frame).
+
+`drm` reads the record and compares it with the device's matrix: the latest `probe drm` kept in the
+journal for this kind of device, or one run now (`--probe` runs it again). Rows: the key system, each
+codec the app asked for with the highest robustness the device grants, the levels the app asked and
+the one it got; the schemes; the stream's scheme; session types; the identifier; key statuses against
+HDCP. Gaps are flagged, such as:
+
+- the app asks SW_SECURE_CRYPTO for video avc and gets it, where the device grants HW_SECURE_ALL
+  (a licence may need that for HD and above);
+- the app asks only cenc, and the stream is cbcs;
+- requests refused before the one granted, and the time they cost on the device;
+- a codec the page plays through MediaSource that the granted configuration doesn't name;
+- persistent licences or a distinctive identifier asked for where the device refuses them;
+- a key that is output-restricted, with the HDCP the device answers usable for.
+
+Then when each step happened from the first request: granted, MediaKeys, certificate, attached,
+session, licence request, licence in, key usable.
+
+## Swaps: another version of a library, without a rebuild
+
+A swap changes one file the app loads, on the laptop, as the device asks for it: the file is answered
+with another one, or has text replaced as it passes. Nothing is added on the device, and it does not
+matter what built the app, because a swap acts on the requests the device makes.
+
+```sh
+tlpt swap --find vplayer                    # which loaded file holds the library, and can it go alone
+tlpt swap vplayer vplayer@4.3.0             # another published version, from jsDelivr
+tlpt swap vplayer ./build/vplayer.js        # your own build: edit it, reload, see it
+tlpt swap player.js --from 'goal:10' --to 'goal:30'
+tlpt swap                                   # the swaps in place, and what each has done
+tlpt swap --off                             # the app as it was
+```
+
+The file is named by part of its path, so a hashed name such as `vplayer.a1b2c3.js` needs only
+`vplayer`. The other file is a path on this machine, read again on every request; a URL, fetched
+once; or `name@version[/path]` of a published package (without a path, the package's main file).
+`--from` and `--to` replace every occurrence of a text in the file, minified or not; a file being
+edited is asked of the app whole and served with `no-store`, so the device can't keep its old copy.
+Setting or removing a swap reloads the devices. Swaps are kept in memory and end with teleport; each
+change is kept in the journal.
+
+`swap --find <text>` reads the files this page load fetched through teleport (nothing runs on the
+device): each that holds the text, how often, versions written near it, and from the file's source
+map (the sources DevTools shows) how much of the file comes from `node_modules/<text>/`. Its verdict:
+
+- `own file`: the URL names it, or 90% or more of the file maps to it. Swap it whole.
+- `bundled`: it shares the file with the app's code. A swap can't take it out alone: a bundler
+  renames what crosses module edges, drops what the app doesn't use and hoists modules into one scope,
+  so another version's file doesn't fit the hole the old one left. What a swap can do is replace text
+  in that file, or answer the whole file with one you built against the other version (`swap
+  main.js ./dist/main.js`), the source map with it.
+- `probably bundled`: the text is in the app's script several times and there is no map to say.
+
+A file the page loads from another origin, such as a CDN, does not pass through teleport: replace its
+URL in the page that names it (`swap index.html --from https://cdn.example/lib.js --to /lib.js`). A
+service worker that caches the file answers before teleport does.
+
+### Old and new, measured both ways
+
+Give a trial's variants a swap each, and every run loads the app afresh in a frame with that variant's
+swaps in place (`where: "app"`):
+
+```json
+{
+  "name": "player 4.2 against 4.3",
+  "variants": [
+    { "name": "4.2" },
+    { "name": "4.3", "swap": [{ "file": "vplayer", "with": "vplayer@4.3.0" }] }
+  ],
+  "observeMs": 8000,
+  "runs": 7
+}
+```
+
+Runs alternate as in any trial. While one runs, the variant's swaps stand in for the ones set with
+`swap`, and every file any variant names is served fresh on both sides, so neither loads from the
+device's cache. Every device teleport serves gets them meanwhile. The report names each variant's swaps.
 
 ## Shim: past the errors an old engine throws
 
@@ -1147,6 +1262,10 @@ curl "http://localhost:7070/__teleport/$key/api/live"
 | `POST reserve?as=nightly` (`id`, `ms`, `frame=0`, `keep=1`) | `{ id, token, as, ms, ua, href, cdp }`: the device is this caller's until `release` or `ms` with no call. 423 when it, or every device, is held. See [Driving devices from tests](#driving-devices-from-tests). |
 | `POST release` | `{ released }`: ends the hold the `x-teleport-hold` header names. |
 | `POST clear` | `{ cleared: { errors, requests } }`: forgets both, so the next reads start from now. |
+| `GET drm` | `{ on, id, href, record }`: what the EME recorder wrote in the device's page; `record` is null when the page loaded without it. |
+| `POST drm?on=1` or `?on=0` | Loads the EME recorder in every page from now, or stops, and reloads the devices: `{ on, reloaded }`. |
+| `GET swap`, `POST swap` | The swaps in place, and what each has done; POST `{ file, with }`, `{ file, from, to }` or `{ off, file? }` sets or removes one and reloads the devices: `{ swaps, loaded, reloaded }`. |
+| `GET find?text=name` | `{ text, files }`: which files this page load fetched hold the text, with versions near it, the share of the file the source map gives `node_modules/<text>/`, and a verdict. |
 | `GET shim` | `{ on, filled, names }`: whether the shim is on, what the device's page filled, and what it can. |
 | `POST shim?on=1` or `?on=0` | Turns the shim on or off for every page from now, and reloads the devices: `{ on, reloaded }`. |
 

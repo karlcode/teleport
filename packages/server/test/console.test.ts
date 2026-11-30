@@ -279,8 +279,8 @@ describe('the live region', () => {
       '      advise',
       '      report',
       '    h history',
-      '  experiment   try trial eval…',
-      '  video        playback verify',
+      '  experiment   try trial swap…',
+      '  video        playback drm v…',
       // Beside a closed group, what needs a look in it: the last key pressed on the device, DevTools open.
       '  input        ↓',
       '  inspect      DevTools open',
@@ -1127,7 +1127,7 @@ describe('the keys', () => {
     // The device's last minute is shown live; the run that failed is listed above it, with why.
     expect(h.side()[2]).toBe('14:02 ✗ device --seconds 60 · 0 ms · the page went away');
     // trial's group is closed: the group carries the mark.
-    expect(h.list().find((l) => l.includes('experiment'))).toMatch(/[◌○◎◉] try trial eval…$/);
+    expect(h.list().find((l) => l.includes('experiment'))).toMatch(/[◌○◎◉] try trial swap…$/);
     expect(h.list().find((l) => l.includes('device'))).toMatch(/✗ 14:02$/);
   });
 
@@ -1324,7 +1324,7 @@ describe('one list for everything', () => {
     expect(MENU.filter((e) => e.key).map((e) => e.key + e.name[0])).toEqual(['cc', 'ss', 'pp', 'hh', 'tt', 'rr', 'dd', 'ee', 'nn', 'id', 'lr']);
     const h = harness([dut('ab12')], { rows: 40 });
     // The first group is open; a closed one names what is in it.
-    expect(h.list().filter(Boolean).map((l) => l.trim())).toEqual(['measure', '› c capture', 's survey', 'p probe', 'styles', 'advise', 'report', 'h history', 'experiment   try trial eval…', 'video        playback verify', 'input        remote keys re…', 'inspect      devtools error…']);
+    expect(h.list().filter(Boolean).map((l) => l.trim())).toEqual(['measure', '› c capture', 's survey', 'p probe', 'styles', 'advise', 'report', 'h history', 'experiment   try trial swap…', 'video        playback drm v…', 'input        remote keys re…', 'inspect      devtools error…']);
     run.mockResolvedValue({});
     h.hot('s');
     h.type('survey');
@@ -1393,7 +1393,7 @@ describe('the input, always open', () => {
     expect(h.at()).toBe('devtools');
     // Cleared, the highlight stays where typing found it, with its group open.
     h.ctrl('u');
-    expect(h.list().filter(Boolean).map((l) => l.trim().split(/\s+/).pop())).toEqual(['survey…', 'eval…', 'verify', 're…', 'inspect', 'devtools', 'errors', 'network', 'device', 'devices', 'reload']);
+    expect(h.list().filter(Boolean).map((l) => l.trim().split(/\s+/).pop())).toEqual(['survey…', 'swap…', 'v…', 're…', 'inspect', 'devtools', 'errors', 'network', 'device', 'devices', 'reload']);
   });
 
   it('lists what there is to try, each with what is flipped, and takes css rules as words', async () => {
@@ -1570,7 +1570,7 @@ describe('the palette', () => {
     h.key('return');
     expect(box(h)).toBe('probe medai_');
     expect(h.picked()).toBe('media');
-    expect(info(h)).toBe('  > probe medai_  ✗ name is one of identity, features, media, graphics, storage, dom, focus, speed');
+    expect(info(h)).toBe('  > probe medai_  ✗ name is one of identity, features, media, graphics, storage, dom, focus, speed…');
     h.key('tab');
     expect(box(h)).toBe('probe media_');
     expect(h.side().at(-1)).toMatch(/^costs the device: isTypeSupported and/);

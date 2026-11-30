@@ -73,10 +73,20 @@ export function byteRange(header: string | undefined, size: number): { start: nu
  * before anything is said, so one that can't be read (gone since it was looked up, as a build
  * cleaning its folder does, or not this user's to read) is a 404 for that request and nothing more.
  */
-export function sendFile(res: ServerResponse, file: string, head: string | null, req?: IncomingMessage) {
+export function sendFile(res: ServerResponse, file: string, head: string | null, req?: IncomingMessage, edit?: (text: string) => string) {
   const type = typeOf(file);
   const headers: Record<string, string> = { 'content-type': type, 'cache-control': 'no-store' };
   const bodiless = req?.method === 'HEAD';
+  // A swap that replaces text in this file (swap.ts): read whole, edited, sent.
+  if (edit) {
+    readFile(file, 'utf8', (err, text) => {
+      if (err) return notFound(res);
+      const out = edit(text);
+      const body = Buffer.from(head !== null && type.startsWith('text/html') ? injectAgent(out, head) : out);
+      res.writeHead(200, { ...headers, 'content-length': String(body.length) }).end(bodiless ? undefined : body);
+    });
+    return;
+  }
   if (head !== null && type.startsWith('text/html')) {
     readFile(file, 'utf8', (err, html) => {
       if (err) return notFound(res);
@@ -109,7 +119,7 @@ export function sendFile(res: ServerResponse, file: string, head: string | null,
 }
 
 /** Serves `path` from `dir`, with index.html for directories. Never resolves outside `dir`. */
-export function serveDir(res: ServerResponse, dir: string, path: string, head: string | null, req?: IncomingMessage) {
+export function serveDir(res: ServerResponse, dir: string, path: string, head: string | null, req?: IncomingMessage, edit?: (text: string) => string) {
   let rel: string;
   try {
     rel = decodeURIComponent(path);
@@ -120,7 +130,7 @@ export function serveDir(res: ServerResponse, dir: string, path: string, head: s
   if (file !== dir && !file.startsWith(dir + sep)) return notFound(res);
   // Looked up without throwing: a file may go between one call and the next.
   if (statSync(file, { throwIfNoEntry: false })?.isDirectory()) file = join(file, 'index.html');
-  sendFile(res, file, head, req);
+  sendFile(res, file, head, req, edit);
 }
 
 /** What teleport serves to the device: an app it proxies, or a folder of built files. */
@@ -369,10 +379,25 @@ const LOOP = (origin: URL) => `teleport: ${origin.origin} forwards to teleport i
 
 /** Forwards to the app. HTML gets the agent tag, and pages, styles, scripts and JSON get teleport's
  *  address for the app's own; everything else streams through. The app sees requests as its own. */
-export function proxyApp(origin: URL, req: IncomingMessage, res: ServerResponse, head = AGENT_TAG, trust = upstreamTls(origin, false), manifest = '', via: URL | null = null) {
+/** Text to replace in files as they pass, and files to serve fresh: see swap.ts. */
+export interface Edits {
+  edits(url: string): boolean;
+  uncached(url: string): boolean;
+  edit(url: string, text: string, encoding: 'utf8' | 'latin1'): string;
+}
+
+export function proxyApp(origin: URL, req: IncomingMessage, res: ServerResponse, head = AGENT_TAG, trust = upstreamTls(origin, false), manifest = '', via: URL | null = null, swaps?: Edits) {
   if (req.headers[HOP]) return void res.writeHead(508, { 'content-type': 'text/plain' }).end(LOOP(origin));
   const headers = { ...req.headers, host: origin.host, [HOP]: '1', ...skipWarning(origin) };
   delete headers['accept-encoding'];
+  // A file with text to replace, or one a trial compares both ways, is asked for whole and kept out of
+  // the device's cache: a 304 would leave the device the copy it had.
+  const edited = !!swaps?.edits(req.url ?? '/');
+  const fresh = !!swaps?.uncached(req.url ?? '/');
+  if (fresh) {
+    delete headers['if-none-match'];
+    delete headers['if-modified-since'];
+  }
   for (const name of ['origin', 'referer'] as const) {
     const v = headers[name];
     if (typeof v === 'string') headers[name] = v.replace(/^https?:\/\/[^/]+/, origin.origin);
@@ -385,6 +410,11 @@ export function proxyApp(origin: URL, req: IncomingMessage, res: ServerResponse,
   const upstream = send(new URL(req.url ?? '/', origin), { method: req.method, headers, ...tlsOptions, ...reach(origin) }, (up) => {
     const status = up.statusCode ?? 502;
     const out = stayOnProxy(up.headers, origin, own, dut);
+    if (fresh) {
+      out['cache-control'] = 'no-store';
+      delete out['etag'];
+      delete out['last-modified'];
+    }
     const type = up.headers['content-type'] ?? '';
     const html = type.includes('text/html');
     // An answer the app dropped midway (a dev server restarting) fails for the device there too, as it
@@ -424,6 +454,7 @@ export function proxyApp(origin: URL, req: IncomingMessage, res: ServerResponse,
       let text = toProxy(was, own, dut);
       if (html) text = injectAgent(text.replace(CSP_META, ''), head);
       else if (manifest && (req.url ?? '').split('?')[0] === manifest) text = addAgentToManifest(text, dut);
+      if (edited) text = swaps!.edit(req.url ?? '/', text, 'latin1');
       if (text !== was) delete out['etag'];
       const sent = Buffer.from(text, 'latin1');
       delete out['transfer-encoding'];

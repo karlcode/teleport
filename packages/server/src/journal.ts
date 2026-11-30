@@ -121,6 +121,13 @@ export function gist(e: Pick<Experiment, 'kind' | 'result' | 'error'>): string {
     const vs = r.variants as { name?: string }[] | undefined;
     return vs?.length ? vs.map((v) => v.name).join(' vs ') : '';
   }
+  if (e.kind === 'probe' && Array.isArray(r.systems)) return `${(r.systems as { ks?: string }[]).map((x) => String(x.ks ?? '').replace(/^(com|org)\.[^.]+\./, '')).join(', ') || 'no key system'}`;
+  if (e.kind === 'swap') return Array.isArray(r.swaps) ? `${r.swaps.length} swap${r.swaps.length === 1 ? '' : 's'} in place` : '';
+  if (e.kind === 'drm') {
+    const ev = (r.events as { k?: string; ks?: string; got?: unknown }[] | undefined) ?? [];
+    const got = ev.find((x) => x.k === 'access' && x.got);
+    return ev.length ? `${ev.length} EME calls${got ? `, granted ${got.ks}` : ''}` : 'no EME calls recorded';
+  }
   if (e.kind === 'probe') {
     const groups = (r.groups as { items?: unknown[] }[] | undefined) ?? [];
     const items = groups.reduce((s, g) => s + (g.items?.length ?? 0), 0);

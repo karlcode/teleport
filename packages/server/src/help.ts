@@ -31,6 +31,8 @@ const DUT_COST: Record<string, string> = {
   hear: "A key listener on the page's window, put there by the agent, and where the engine has the Gamepad API a 50 ms poll of its buttons; each press is watched 150 ms for what the page did. Both leave by themselves 5 s after the last read. Nothing is pressed.",
   eval: 'Your code runs in the page, run by the agent: nothing is loaded into the page for it. The page changes as far as your code changes it. An app that bundles an agent from before this is asked through the inspector, which then stays loaded a minute.',
   replay: "The tape's key events in the page, sent by the agent as keys sends them, while the agent records every frame for a capture of up to 10 s. Saving a tape reads what this laptop already has.",
+  drm: "While it is on, one more script on every page tlpt serves, ahead of the app: it wraps the page's EME and MediaSource calls, passing each to the engine first and taking a note after, and looks through the first 4 KB of the first 8 appends to each SourceBuffer for the scheme. Turning it on reloads each device. Reading it runs one small script by the agent; with no matrix kept for this kind of device, probe drm runs first.",
+  swap: 'Nothing on the device: the laptop answers the file the device asks for. Setting or removing a swap reloads each device so its page asks again.',
   shim: 'While it is on, one more script on every page tlpt serves, ahead of the app: it defines what the engine lacks of a fixed list and nothing else. Turning it on or off reloads each device.',
 };
 const FREE = 'Nothing: it answers from what this laptop already has.';
@@ -38,6 +40,8 @@ const FREE = 'Nothing: it answers from what this laptop already has.';
 const ENUM_SAYS: Record<string, string> = {
   'shim on': 'every page tlpt serves loads the shim ahead of the app; the devices reload into it',
   'shim off': 'pages load without it; the devices reload',
+  'drm on': 'every page tlpt serves loads the EME recorder ahead of the app; the devices reload into it',
+  'drm off': 'pages load without it',
 };
 
 export function mainHelp(): HelpDoc {

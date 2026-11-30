@@ -165,7 +165,7 @@ which is how a link resumes (`positions.ts`).
 | Devices | `server.ts` (routes, devices, the API), `session.ts` (one page's timeline), `analyze.ts`, `vitals.ts`, `live.ts`, `ua.ts` |
 | DevTools | `devtools.ts` (the bridge), `mirror.ts` (the copy of the tree), `expand.ts` (short forms back to the protocol), `cdp.ts`, `perfpanel.ts` |
 | Test runs | `drive.ts` (holds, the frame a held device shows, the browser's side of the protocol), `client.ts` (what `tlpt/drive` exports: a held device, and Playwright fixtures) |
-| Asking | `q.ts` (the commands), `mcp.ts`, `probes.ts`, `remote.ts` (sending keys), `hear.ts` (reading them, and the keys each platform was heard to send), `replay.ts` (a journey's presses kept as a tape, and pressed again under a capture), `shim.ts` (the built-ins an old engine lacks, filled ahead of the app), `styles.ts`, `trial.ts`, `profile.ts`, `guide.ts`, `verify.ts` and `aliens.ts` (the clips, and the crew drawn in them) |
+| Asking | `q.ts` (the commands), `mcp.ts`, `probes.ts`, `remote.ts` (sending keys), `hear.ts` (reading them, and the keys each platform was heard to send), `replay.ts` (a journey's presses kept as a tape, and pressed again under a capture), `shim.ts` (the built-ins an old engine lacks, filled ahead of the app), `eme.ts` (the DRM matrix, the EME recorder loaded ahead of the app, and the two compared), `swap.ts` (a file the app loads answered with another, and which file holds a library), `styles.ts`, `trial.ts`, `profile.ts`, `guide.ts`, `verify.ts` and `aliens.ts` (the clips, and the crew drawn in them) |
 | Keeping | `journal.ts` (every experiment, one JSON line each, beside the surveys), `survey.ts`, `report.ts`, `advise.ts` |
 | Access | `key.ts` |
 
@@ -280,6 +280,24 @@ times the same script and JSON source in Node, so the answer also says how many 
 device takes than the machine the code was written on. Measured on an M2 Pro: Chromium 38's ARM
 build under emulation at one CPU takes 15.7 ms for the script work, 9.4 times the laptop; its x64
 build 2.9 ms.
+
+### DRM and swaps (`eme.ts`, `swap.ts`)
+
+Neither knows a player library. The DRM matrix (`probe drm`) and the recorder (`drm on`) sit on the
+browser's own EME and MSE API, so any player reads the same; a swap acts on the requests the device
+makes, so any build does.
+
+| What | Why | Measured |
+|---|---|---|
+| The matrix asks once per key system with every codec at no robustness, then once per level with every codec the system took. | A level is read for all codecs in one request, so a device with Widevine and ClearKey takes 28 requests, not one per codec and level. | 28 requests against a stand-in EME with both (`eme.test.ts`); 14 on Chrome 157, which has ClearKey only. |
+| One request at a time, each with a 6 s timeout, and an answer at 45 s whatever is left. | An old device can take seconds over a key system, or never answer. | |
+| A scheme granted but not said back reads `ignored`. | An engine from before `encryptionScheme` drops the field and grants anything. | |
+| The recorder loads only while `drm on`, as the shim does, and the devices reload into it. | A player asks for its keys as the page starts, so a reload is needed anyway; in the agent it would cost every page 2.4 KB gzip of a 15 KB budget. | 6.6 KB, 2.4 KB gzip; installs in 3.4 ms on Chromium 38 (x64 in Docker, one CPU), 0.1 ms on Chrome 157, median of 7 in a fresh frame. |
+| Each wrapped method calls the engine's own first and returns what it returned; the note is taken after, in a helper that catches, and a promise is watched on a branch of its own. | The app gets exactly what the engine gave, including a synchronous throw. A rejection the app never handles is marked handled by that branch, so it no longer reaches `errors`. | |
+| SourceBuffer appends are read for a `schm` box only in their first 4 KB, and only the first 8 per buffer. | The scheme is in the init segment; a media segment is megabytes. After that an append costs one array lookup. | |
+| A swap's text replacement asks the app for the whole file and serves it `no-store`. | A 304 would leave the device the unedited copy it had. | |
+| A trial's variants swap in turn, standing in for the person's swaps, and every file any of them names is served fresh on both sides. | Otherwise the side without a swap could load from the device's cache and the other not. | |
+| `swap --find` reads the source map's `mappings` once, counting segments per source. | How much of a built file a package became says whether it can be swapped alone. | |
 
 ### The console (`console.ts`, `term.ts`, `text.ts`)
 

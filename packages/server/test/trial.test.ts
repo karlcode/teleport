@@ -15,7 +15,7 @@ describe('a trial spec, at the boundary', () => {
   it('fills defaults and keeps what was asked', () => {
     const s = spec();
     expect(s).toMatchObject({ name: 't', where: 'frame', runs: 5, timeoutMs: 10_000, observeMs: 0, keys: [], keyGapMs: 400, profile: true, checks: {}, assets: {}, better: {} });
-    expect(s.variants[0]).toEqual({ name: 'a', before: '', scripts: [], html: '', setup: '', vars: {} });
+    expect(s.variants[0]).toEqual({ name: 'a', before: '', scripts: [], html: '', setup: '', vars: {}, swap: [] });
   });
 
   it('needs no measure: it watches each variant for 2 s and the profile says what happened', () => {

@@ -18,15 +18,16 @@ const MAIN_80 = `
     tlpt mcp                 the same commands as tools for an AI agent
 
   Commands  measure, experiment, video, input, inspect
-    capture   fps and key → frame          verify    play real clips on it
-    survey    everything, saved locally    remote    remote control, from here
-    probe     what the engine supports     keys      press remote keys
-    styles    CSS the engine drops         replay    a journey, pressed again
-    advise    what to change, and how      hear      what the page hears
-    report    one file: facts and advice   keymap    what each remote key sends
-    history   every experiment, kept       devtools  open Chrome DevTools on it
-    try       flip one thing, measured     errors    what the page threw
-    trial     compare variants, measured   network   its requests through tlpt
+    capture   fps and key → frame          drm       DRM: asked, got, could
+    survey    everything, saved locally    verify    play real clips on it
+    probe     what the engine supports     remote    remote control, from here
+    styles    CSS the engine drops         keys      press remote keys
+    advise    what to change, and how      replay    a journey, pressed again
+    report    one file: facts and advice   hear      what the page hears
+    history   every experiment, kept       keymap    what each remote key sends
+    try       flip one thing, measured     devtools  open Chrome DevTools on it
+    trial     compare variants, measured   errors    what the page threw
+    swap      swap a file the app loads    network   its requests through tlpt
     eval      run ES5 in the page          device    one device's last minute
     shim      fill in what it lacks        devices   each device, link health
     playback  what plays, its tracks       reload    reload its page
@@ -86,10 +87,13 @@ const Q_80 = `
 
   Change the page  say what you changed
     trial [file] [--spec json]       compare variants, measured
+    swap [file] [with] [--from from] [--to to] [--off] [--find find]
+                                     swap a file the app loads
     keys <sequence...>               press remote keys
     hear [seconds] [--forget]        what the page hears
     keymap [key] [code]              what each remote key sends
     eval <expression...>             run ES5 in the page
+    drm [state] [--probe]            DRM: asked, got, could
     verify [only...]                 play real clips on it
     try [what...] [--runs n] [--keys keys]
                                      flip one thing, measured
@@ -138,7 +142,8 @@ describe('help', () => {
 
   it('fits tlpt --help on one screen, with every command in one flat list', () => {
     const lines = helpView(mainHelp(), 80, 'none');
-    expect(lines.length).toBeLessThanOrEqual(44);
+    // 45: the video group's drm and experiment's swap took the commands grid to 14 rows.
+    expect(lines.length).toBeLessThanOrEqual(45);
     const text = render(lines).replace(/\s+/g, ' ');
     for (const e of MENU) expect(text).toContain(` ${e.name} ${e.brief}`);
     expect(text).toContain('tlpt <command> --help: one in full');

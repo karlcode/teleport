@@ -6,6 +6,7 @@
 // Alongside: the Rendering tab's page tools (ES5 applied and undone in the page), storage edits,
 // and the page commands, which run the same way.
 
+import { DRM_SCRIPT, DRM_WAIT_MS, parseDrm, type DrmReport } from './eme.js';
 import { OPEN_SECURELY } from './errors.js';
 
 /** One capability reading: yes, no, a value, or null when the device can't say (the API to ask is missing, or the check threw). */
@@ -139,6 +140,7 @@ export interface ProbeResults {
   dom: DomReport;
   focus: FocusReport;
   speed: SpeedReport;
+  drm: DrmReport;
 }
 
 export type ProbeId = keyof ProbeResults;
@@ -1072,6 +1074,7 @@ export const PROBES: { [K in ProbeId]: ProbeDef<ProbeResults[K]> } = {
   dom: { label: 'dom', about: 'size, depth, widest subtree', cost: 'walks every node once', script: DOM_SCRIPT, parse: parseDom },
   focus: { label: 'focus', about: 'the focused element and its box', cost: 'two selector queries and one box read', script: FOCUS_SCRIPT, parse: parseFocus },
   speed: { label: 'speed', about: 'speed of script, JSON, DOM, layout', cost: 'holds the page a second or more: four fixed pieces of work in a hidden frame', script: SPEED_SCRIPT, waitMs: 60_000, parse: parseSpeed },
+  drm: { label: 'drm', about: 'key systems: robustness per codec, schemes, HDCP', cost: 'about 30 key system requests, one at a time, and one MediaKeys for HDCP · up to 45 s on a slow device', script: DRM_SCRIPT, waitMs: DRM_WAIT_MS, parse: parseDrm },
 };
 
 export const PROBE_IDS = Object.keys(PROBES) as ProbeId[];

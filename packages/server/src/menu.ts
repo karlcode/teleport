@@ -42,8 +42,8 @@ const HAND: Entry[] = [
 
 const ORDER: [Group, string[]][] = [
   ['measure', ['capture', 'survey', 'probe', 'styles', 'advise', 'report', 'history']],
-  ['experiment', ['try', 'trial', 'eval', 'shim']],
-  ['video', ['playback', 'verify']],
+  ['experiment', ['try', 'trial', 'swap', 'eval', 'shim']],
+  ['video', ['playback', 'drm', 'verify']],
   ['input', ['remote', 'keys', 'replay', 'hear', 'keymap']],
   ['inspect', ['devtools', 'errors', 'network', 'device', 'devices', 'reload']],
 ];

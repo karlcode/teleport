@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ClearKey</title>
+<style>body{margin:0;background:#000;color:#ddd;font:20px sans-serif;padding:40px}</style>
+</head>
+<body>
+<p>An app that asks EME for ClearKey the way a player does, with no media: <code>tlpt drm on</code>, then <code>tlpt drm</code>.</p>
+<p id="state">starting</p>
+<video id="v"></video>
+<script>
+// ES5, for any engine. Asks first for a robustness ClearKey has no levels for (refused on most engines),
+// then for ClearKey as players do, makes a session from key ids and answers its licence request itself.
+(function () {
+  var state = document.getElementById('state');
+  function say(s) { state.textContent = s; }
+  if (!navigator.requestMediaKeySystemAccess) return say('no EME on this engine');
+  var KID = 'nrQFDeRLSAKTLifXUIPiZg', KEY = 'FmY0xnWCPCNaSpRG-tUuTQ';
+  var V = 'video/mp4; codecs="avc1.4d401f"', A = 'audio/mp4; codecs="mp4a.40.2"';
+  function ask(rob) {
+    return navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{
+      initDataTypes: ['keyids', 'cenc'],
+      videoCapabilities: [{ contentType: V, robustness: rob, encryptionScheme: 'cenc' }],
+      audioCapabilities: [{ contentType: A, robustness: rob }]
+    }]);
+  }
+  function bytes(s) { var u = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
+  ask('HW_SECURE_ALL').then(null, function () { return ask(''); }).then(function (access) {
+    return access.createMediaKeys();
+  }).then(function (keys) {
+    var video = document.getElementById('v');
+    return video.setMediaKeys(keys).then(function () {
+      var s = keys.createSession('temporary');
+      s.addEventListener('message', function () {
+        s.update(bytes(JSON.stringify({ keys: [{ kty: 'oct', kid: KID, k: KEY }], type: 'temporary' })));
+      });
+      s.addEventListener('keystatuseschange', function () { say('keys: ready'); });
+      return s.generateRequest('keyids', bytes(JSON.stringify({ kids: [KID] })));
+    });
+  }).then(null, function (e) { say('failed: ' + (e && e.message || e)); });
+})();
+</script>
+</body>
+</html>

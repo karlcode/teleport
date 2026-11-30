@@ -119,7 +119,7 @@ describe('probe names', () => {
   it('knows its own and refuses others', () => {
     expect(isProbe('storage')).toBe(true);
     expect(isProbe('nope')).toBe(false);
-    expect(PROBE_IDS).toEqual(['identity', 'features', 'media', 'graphics', 'storage', 'dom', 'focus', 'speed']);
+    expect(PROBE_IDS).toEqual(['identity', 'features', 'media', 'graphics', 'storage', 'dom', 'focus', 'speed', 'drm']);
   });
 });
 

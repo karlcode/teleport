@@ -17,6 +17,7 @@ import { typeOf } from './app.js';
 import { betterOf, profileNotes } from './profile.js';
 import { KEY, KEYS, pressFor, type KeyId, type Press } from './remote.js';
 import { describeUa } from './ua.js';
+import type { SwapAsk } from './swap.js';
 
 export type Value = number | string | boolean | null;
 export type Metrics = Record<string, Value>;
@@ -33,12 +34,14 @@ export interface Variant {
   setup: string;
   /** What the measure reads as T.vars. */
   vars: Record<string, unknown>;
+  /** Files the app loads answered with others for this variant's runs (swap.ts): each `with` a file, or `from` and `to`. */
+  swap: SwapAsk[];
 }
 
 export interface TrialSpec {
   name: string;
-  /** A fresh blank frame over the page for every run, or the page itself. */
-  where: 'frame' | 'page';
+  /** A fresh blank frame over the page for every run, the page itself, or the app's page loaded fresh in a frame. */
+  where: 'frame' | 'page' | 'app';
   variants: Variant[];
   /** ES5 function body called with T, or '' for none; it ends with T.done({metric: value}) or T.fail(why). */
   measure: string;
@@ -125,7 +128,8 @@ const MAX_OBSERVE_MS = 30_000;
 const DEFAULT_KEY_GAP_MS = 400;
 const MAX_KEYS = 100;
 const SPEC_FIELDS = ['name', 'where', 'variants', 'html', 'scripts', 'before', 'setup', 'measure', 'keys', 'keyGapMs', 'observeMs', 'checks', 'runs', 'timeoutMs', 'assets', 'better', 'profile'];
-const VARIANT_FIELDS = ['name', 'html', 'scripts', 'before', 'setup', 'vars'];
+const VARIANT_FIELDS = ['name', 'html', 'scripts', 'before', 'setup', 'vars', 'swap'];
+const MAX_SWAPS = 8;
 /** A caller's HTTP client gives up at 300 s; the report must be back before. */
 const BUDGET_MS = 270_000;
 /** How often the laptop asks the device for a run's result when the device can't tell it (no inspector hook). */
@@ -192,6 +196,16 @@ export function parseSpec(raw: unknown): TrialSpec {
     if (v.vars !== undefined && !isObj(v.vars)) throw new Error(`variant ${name}: vars is an object`);
     const vars = (v.vars ?? {}) as Record<string, unknown>;
     if (JSON.stringify(vars).length > MAX_CODE) throw new Error(`variant ${name}: vars are over ${MAX_CODE} characters`);
+    const swap = v.swap === undefined ? [] : v.swap;
+    if (!Array.isArray(swap) || swap.length > MAX_SWAPS) throw new Error(`variant ${name}: swap is a list of at most ${MAX_SWAPS} swaps`);
+    const swaps = swap.map((x, j): SwapAsk => {
+      if (!isObj(x) || typeof x.file !== 'string' || !x.file) throw new Error(`variant ${name}: swap ${j + 1} needs file, part of the path of a file the app loads`);
+      const one = (k: string) => (x[k] === undefined ? undefined : text(x[k], `variant ${name}'s swap ${k}`, 4000));
+      const w = one('with');
+      if (w !== undefined && !(isAbsolute(w) || isUrl(w))) throw new Error(`variant ${name}: swap with is an absolute path or an http(s) URL`);
+      if ((w === undefined) === (x.from === undefined)) throw new Error(`variant ${name}: swap ${j + 1} has either with, or from and to`);
+      return { file: x.file.slice(0, 300), with: w, from: one('from'), to: one('to') };
+    });
     return {
       name,
       before: join(shared.before, code(v.before, `${name}'s before`)),
@@ -199,6 +213,7 @@ export function parseSpec(raw: unknown): TrialSpec {
       html: shared.html + text(v.html, `${name}'s html`),
       setup: join(shared.setup, code(v.setup, `${name}'s setup`)),
       vars,
+      swap: swaps,
     };
   });
   const measure = code(raw.measure, 'the measure');
@@ -209,8 +224,11 @@ export function parseSpec(raw: unknown): TrialSpec {
   // The window covers every press and the frame after the last.
   const observeMs = Math.max(clamp(raw.observeMs, 0, MAX_OBSERVE_MS, measure ? 0 : DEFAULT_OBSERVE_MS), keys.length ? keys.length * keyGapMs + 600 : 0);
   const timeoutMs = Math.max(clamp(raw.timeoutMs, 1000, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS), Math.min(MAX_TIMEOUT_MS, observeMs + 2000));
-  const where = raw.where === undefined ? 'frame' : raw.where;
-  if (where !== 'frame' && where !== 'page') throw new Error('where is frame or page');
+  // A swap shows only in a page that loads its files afresh: the app's own, in a frame each run.
+  const swapping = variants.some((v) => v.swap.length);
+  const where = raw.where === undefined ? (swapping ? 'app' : 'frame') : raw.where;
+  if (where !== 'frame' && where !== 'page' && where !== 'app') throw new Error('where is frame, page or app');
+  if (swapping && where !== 'app') throw new Error('a variant with swap runs where: app, the app loading afresh in each run');
   const checks: Record<string, string> = {};
   if (raw.checks !== undefined) {
     if (!isObj(raw.checks)) throw new Error('checks maps names to ES5 expressions');
@@ -324,17 +342,20 @@ frames:function(ms,cb){var d=[],last=-1,end=now()+ms;function tick(){var t=now()
 d.sort(asc);var n=d.length,sum=0,over=0;for(var j=0;j<n;j++){sum+=d[j];if(d[j]>50)over++}
 cb({frames:n,fps:sum?Math.round(n*10000/sum)/10:null,p95Ms:at(d,0.95),worstMs:n?r2(d[n-1]):null,over50:over})}raf(tick)},
 load:function(u,cb){var s=w.document.createElement('script');s.src=url(u);s.onload=function(){cb(null)};s.onerror=function(){cb('did not load: '+s.src)};(w.document.head||w.document.documentElement).appendChild(s)}};
+var FS='position:fixed;left:0;top:0;width:100%;height:100%;border:0;margin:0;padding:0;z-index:2147483647;background:#000';
 try{
 if(C.where==='frame'){f=document.createElement('iframe');
-f.setAttribute('style','position:fixed;left:0;top:0;width:100%;height:100%;border:0;margin:0;padding:0;z-index:2147483647;background:#000');
+f.setAttribute('style',FS);
 (document.body||document.documentElement).appendChild(f);w=f.contentWindow;var doc=w.document;doc.open();
 doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;color:#fff;font:24px sans-serif}</style></head><body>'+C.html+'</body></html>');doc.close()}
+else if(C.where==='app'){f=document.createElement('iframe');f.setAttribute('style',FS);f.src=C.app||location.href;(document.body||document.documentElement).appendChild(f)}
 else if(C.html){var div=document.createElement('div');div.innerHTML=C.html;document.body.appendChild(div);cleanups.push(function(){if(div.parentNode)div.parentNode.removeChild(div)})}
+timer=setTimeout(function(){finish('timed out after '+C.timeoutMs+' ms'+(st.errors.length?'; uncaught: '+st.errors[0]:''))},C.timeoutMs)}catch(e){finish('could not start: '+msg(e));return ''}
+var k=0,ts=now();
+function begin(){try{if(C.where==='app')w=f.contentWindow;
 onErr=function(e){if(st.errors.length<10)st.errors.push(String(e&&e.message||e)+(e&&e.lineno?' (line '+e.lineno+(e.colno?':'+e.colno:'')+')':''))};
 if(w.addEventListener)w.addEventListener('error',onErr,false);
-timer=setTimeout(function(){finish('timed out after '+C.timeoutMs+' ms'+(st.errors.length?'; uncaught: '+st.errors[0]:''))},C.timeoutMs);
-if(C.before)new w.Function('T',C.before)(T)}catch(e){finish('could not start: '+msg(e));return ''}
-var k=0,ts=now();
+if(C.before)new w.Function('T',C.before)(T)}catch(e){return finish('could not start: '+msg(e))}ts=now();next()}
 function run(){try{if(C.setup)new w.Function('T',C.setup)(T)}catch(e){return finish('the setup threw: '+msg(e))}if(st.done)return;
 if(C.profile)profile();
 for(var j=0;j<C.keys.length;j++)(function(key,ms){setTimeout(function(){if(!st.done)press(key)},ms)})(C.keys[j],C.keyGapMs*(j+1));
@@ -343,7 +364,7 @@ if(C.measure){try{new w.Function('T',C.measure)(T)}catch(e){finish('the measure 
 function next(){if(st.done)return;if(k>=C.scripts.length){if(k)pr.sm=r2(now()-ts);return run()}
 var s=w.document.createElement('script'),src=url(C.scripts[k++]);s.src=src;s.onload=next;s.onerror=function(){finish('script did not load: '+src)};
 (w.document.head||w.document.documentElement).appendChild(s)}
-next();return ''}`;
+if(C.where==='app')f.onload=function(){f.onload=null;if(!st.done)begin()};else begin();return ''}`;
 
 /** ES5 that starts one run of variant `v` and answers '' at once. `paths`: each asset's path under teleport; `presses`: the spec's keys as this device sends them. */
 export function startScript(id: string, spec: TrialSpec, v: number, round: number, paths: Record<string, string>, presses: Press[]): string {
@@ -542,7 +563,7 @@ export async function runTrial(
   ctl: TrialControl,
   spec: TrialSpec,
   device: { id: string; ua: string },
-  opts: { paths?: Record<string, string>; pollMs?: number; graceMs?: number; budgetMs?: number; fallbackMs?: number; onProgress?: (done: number, total: number) => void } = {},
+  opts: { paths?: Record<string, string>; pollMs?: number; graceMs?: number; budgetMs?: number; fallbackMs?: number; onProgress?: (done: number, total: number) => void; beforeRun?: (variant: number) => void } = {},
 ): Promise<TrialReport> {
   const { paths = {}, pollMs = POLL_MS, graceMs = GRACE_MS, budgetMs = BUDGET_MS, fallbackMs = FALLBACK_POLL_MS } = opts;
   const presses = spec.keys.map((k) => pressFor(KEY[k]));
@@ -555,7 +576,7 @@ export async function runTrial(
   {
     if (Object.keys(spec.checks).length) {
       const id = runId('checks');
-      const probe: TrialSpec = { ...spec, where: 'frame', measure: checksMeasure(spec.checks), observeMs: 0, keys: [], profile: false, variants: [{ name: 'checks', before: '', scripts: [], html: '', setup: '', vars: { checks: spec.checks } }] };
+      const probe: TrialSpec = { ...spec, where: 'frame', measure: checksMeasure(spec.checks), observeMs: 0, keys: [], profile: false, variants: [{ name: 'checks', before: '', scripts: [], html: '', setup: '', vars: { checks: spec.checks }, swap: [] }] };
       const r = await runOne(ctl, id, startScript(id, probe, 0, 0, {}, []), spec.timeoutMs, pollMs, graceMs, fallbackMs);
       checks = r.metrics;
       checksError = r.error;
@@ -578,6 +599,7 @@ export async function runTrial(
         break;
       }
       const id = runId('run');
+      opts.beforeRun?.(variant);
       const r = await runOne(ctl, id, startScript(id, spec, variant, round, paths, presses), spec.timeoutMs, pollMs, graceMs, fallbackMs);
       samples.push({ variant: spec.variants[variant]!.name, round, ok: r.error === null, ...r });
       opts.onProgress?.(samples.length, spec.variants.length * spec.runs);

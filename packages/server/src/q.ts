@@ -4,6 +4,7 @@
 // Each command declares its parameters once: the shell reads them from words and --flags, and the MCP
 // server (mcp.ts) offers them as tool arguments. The help steers agents to prove a claim with numbers.
 
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,6 +25,8 @@ import { listSurveys, modelOf, readAdvice, surveyDir, writeReport } from './surv
 import { gist, journalFile, readJournal } from './journal.js';
 import { listTapes, play, record } from './replay.js';
 import { OWN } from './toggles.js';
+import { compareDrm, type DrmReport, type EmeRecord } from './eme.js';
+import { packageUrl } from './swap.js';
 
 type Query = Record<string, string | number | undefined>;
 export type Args = Record<string, unknown>;
@@ -62,6 +65,8 @@ const seconds = (s: unknown, max: number) => (s === undefined ? undefined : Math
 const str = (v: unknown) => (v === undefined ? undefined : String(v));
 const isUrl = (s: string) => /^https?:\/\//i.test(s);
 const place = (cwd: string, x: string) => (isUrl(x) || isAbsolute(x) ? x : resolve(cwd, x));
+/** What a swap answers with: a URL, a file here, or name@version of a published package. */
+const other = (cwd: string, x: string) => (isUrl(x) || existsSync(place(cwd, x)) ? place(cwd, x) : (packageUrl(x) ?? place(cwd, x)));
 
 /** A spec to send: functions become their source, and relative asset paths resolve against `dir`. */
 function sendable(raw: unknown, dir: string, what: string): Record<string, unknown> {
@@ -69,7 +74,9 @@ function sendable(raw: unknown, dir: string, what: string): Record<string, unkno
   const spec = { ...(raw as Record<string, unknown>) };
   const src = (v: unknown) => (typeof v === 'function' ? String(v) : v);
   spec.measure = src(spec.measure);
-  if (Array.isArray(spec.variants)) spec.variants = spec.variants.map((v) => (v && typeof v === 'object' ? { ...v, before: src(v.before), setup: src(v.setup) } : v));
+  const swapOf = (x: unknown) => (x && typeof x === 'object' && typeof (x as { with?: unknown }).with === 'string' ? { ...x, with: other(dir, (x as { with: string }).with) } : x);
+  if (Array.isArray(spec.variants))
+    spec.variants = spec.variants.map((v) => (v && typeof v === 'object' ? { ...v, before: src(v.before), setup: src(v.setup), ...(Array.isArray(v.swap) ? { swap: v.swap.map(swapOf) } : {}) } : v));
   if (spec.checks && typeof spec.checks === 'object') spec.checks = Object.fromEntries(Object.entries(spec.checks).map(([k, v]) => [k, typeof v === 'function' ? `(${String(v)})()` : v]));
   if (spec.assets && typeof spec.assets === 'object') spec.assets = Object.fromEntries(Object.entries(spec.assets).map(([k, v]) => [k, typeof v === 'string' ? place(dir, v) : v]));
   return spec;
@@ -188,6 +195,28 @@ export const COMMANDS: Command[] = [
     },
   },
   {
+    name: 'swap',
+    brief: 'swap a file the app loads',
+    cost: 'the devices reload; the file is answered on this laptop, nothing is added on the device',
+    acts: true,
+    help: "Answers a file the app loads with another one, or replaces text in it, as it passes through teleport, and reloads the devices into it. The file is named by part of its path (--find says which file holds a library). The other file is a path on this machine, read again on every load so an edit shows on reload; a URL, fetched once; or a published package such as name@1.2.3 or name@1.2.3/dist/file.js. With --from and --to, every occurrence of a text in the file is replaced instead. It works whatever built the app. Without words, the swaps in place and what each has done; --off removes one, or all. Swaps end with teleport. --find <text> says which of the files the page loaded through teleport hold a text (a package name, a version string), with versions written near it and, from each file's source map (what DevTools Sources shows), how much of the file comes from node_modules/<text>/; its verdict says what a swap can do: own file (swap it whole), bundled (it shares the file with the app's code, so a swap can only replace text in that file or answer it with a whole build of your own), probably bundled (no map to say), or mentions it. To measure old against new, give a trial's variants a swap each.",
+    params: [
+      { name: 'file', type: 'string', positional: 'one', help: 'Part of the path of the file to swap, such as player or /assets/vendor.js.' },
+      { name: 'with', type: 'string', positional: 'one', help: 'What answers instead: a file here, a URL, or name@version of a published package.' },
+      { name: 'from', type: 'string', help: 'Text to replace in the file, everywhere it occurs.' },
+      { name: 'to', type: 'string', help: 'What replaces it; nothing by default.' },
+      { name: 'off', type: 'boolean', help: 'Remove the swaps for this file, or all of them.' },
+      { name: 'find', type: 'string', help: "Which loaded file holds this text (a package name works best), and whether it can be swapped alone." },
+    ],
+    call: (a, cwd) => {
+      if (a.find !== undefined) return { path: 'find', q: { text: str(a.find) } };
+      const file = str(a.file);
+      if (!file && !a.off) return { path: 'swap' };
+      const w = str(a.with);
+      return { path: 'swap', post: true, body: { file, with: w === undefined ? undefined : other(cwd, w), from: str(a.from), to: a.from === undefined ? undefined : (str(a.to) ?? ''), off: !!a.off } };
+    },
+  },
+  {
     name: 'keys',
     brief: "press remote keys",
     cost: "key events in the page, sent by the agent; changes it",
@@ -244,6 +273,35 @@ export const COMMANDS: Command[] = [
       const media = await request(port, 'probe', { id, by, q: { name: 'media' } }).catch(() => null);
       const flat = Object.fromEntries((((media as Capabilities | null)?.groups) ?? []).flatMap((g) => g.items).map((i) => [i.k, i.v]));
       return { ...v, manifests, risks: risks(manifests.flatMap((m) => m.renditions), flat, null) };
+    },
+  },
+  {
+    name: 'drm',
+    brief: 'DRM: asked, got, could',
+    cost: 'drm on: a script ahead of the app on every page, and the devices reload into it',
+    acts: true,
+    help: "What the app asked EME for, what it got, and what the device could have given, side by side, for any player. `drm on` loads a recorder on every page tlpt serves, after the agent and ahead of the app's scripts, and reloads the devices so it sees the page start: every requestMediaKeySystemAccess with the configurations passed and the one granted (or why not), MediaKeys, server certificates, sessions with their type and init data, licence messages and key statuses, with times on the device, and from MediaSource the types played and the scheme each init segment is encrypted with. `drm` then reads the device's page and compares it with the device's matrix (`probe drm`, the latest kept for this kind of device, or run now): robustness per codec, schemes, session types, the identifier and key statuses, and flags each gap, such as an app that asks SW_SECURE_CRYPTO where the device grants HW_SECURE_ALL, or asks only cenc for a cbcs stream. `drm off` stops loading it. --probe runs the matrix again first.",
+    params: [
+      { name: 'state', type: 'string', positional: 'one', enum: ['on', 'off'], help: 'on or off; nothing reads and compares.' },
+      { name: 'probe', type: 'boolean', help: 'Run probe drm now rather than use the latest kept.' },
+    ],
+    run: async (a, port, id, _cwd, by) => {
+      if (a.state) return request(port, 'drm', { id, by, q: { on: a.state === 'on' ? '1' : '0' }, post: true });
+      const r = (await request(port, 'drm', { id, by })) as { on: boolean; id: string | null; record: EmeRecord | null };
+      let matrix: DrmReport | null = null;
+      let from: string | null = null;
+      if (!a.probe && r.id) {
+        const live = (await request(port, 'live').catch(() => [])) as { device: { id: string; ua: string } }[];
+        const ua = live.find((x) => x.device.id === r.id)?.device.ua;
+        const kept = ua ? readJournal({ model: modelOf(ua), limit: 500 }).find((e) => e.kind === 'probe' && e.what === 'probe drm' && !e.error && e.result) : undefined;
+        if (kept) [matrix, from] = [kept.result as DrmReport, kept.at];
+      }
+      if (!matrix && r.id) {
+        matrix = (await request(port, 'probe', { id, by, q: { name: 'drm' } }).catch(() => null)) as DrmReport | null;
+        if (matrix && !Array.isArray(matrix.systems)) matrix = null;
+        if (matrix) from = 'now';
+      }
+      return { id: r.id, ...compareDrm(r.record, matrix, r.on, from) };
     },
   },
   {
@@ -468,6 +526,14 @@ export const Q_EXAMPLES: [string, string][] = [
   ['guide polyfills', 'what to try, and how to measure it'],
   ['trial --spec \'{"variants":[{"name":"a"},{"name":"b","scripts":["https://cdn/p.js"]}]}\'', 'a trial without a file'],
   ['eval "navigator.userAgent"', 'run ES5 in the page'],
+  ['probe drm', 'robustness per key system and codec, schemes, HDCP'],
+  ['drm on', 'record EME from the page start'],
+  ['drm', 'what the app asked for, what it got, what the device could'],
+  ['swap --find vplayer', 'which loaded file holds the library'],
+  ['swap vplayer vplayer@4.3.0', 'another published version'],
+  ['swap vplayer ./build/vplayer.js', 'your own build; edit it and reload'],
+  ["swap player.js --from 'goal:10' --to 'goal:30'", 'change text in a file'],
+  ['swap --off', 'the app as it was'],
 ];
 
 /** The closest of `names` to `word`, when it is a likely typo (at most 2 edits); null otherwise. */

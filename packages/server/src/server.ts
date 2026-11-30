@@ -26,6 +26,8 @@ import { HEAR_SCRIPT, KeyMemory, parseHeard, pressFrom, type Heard } from './hea
 import { KEY, KEYS, parseSteps, pressFor, pressScript, runRemote, type KeyId, type Press, type RemoteRun } from './remote.js';
 import type { ExperimentInput } from './journal.js';
 import { SHIM_NAMES, SHIM_PATH, SHIM_SCRIPT, SHIM_TAG, SHIMMED_SCRIPT } from './shim.js';
+import { EME_PATH, EME_READ, EME_SCRIPT, EME_TAG, parseRecord } from './eme.js';
+import { describeSwap, packageShare, Swaps, verdictOf, versionsNear, type Found, type SwapAsk } from './swap.js';
 import { Session } from './session.js';
 import { droppedStyles } from './styles.js';
 import { Link, type LinkLimits } from './link.js';
@@ -246,13 +248,13 @@ export interface DevServer {
 type AppHandler = (req: IncomingMessage, res: ServerResponse, path: string) => void;
 
 /** `head` is what goes into each page's head, read per page: the agent, and the shim while it is on. */
-function appHandler(t: AppTarget, insecure: boolean, manifest = '', via: URL | null = null, head: () => string = () => AGENT_TAG): AppHandler {
+function appHandler(t: AppTarget, insecure: boolean, manifest = '', via: URL | null = null, head: () => string = () => AGENT_TAG, swaps: Swaps = new Swaps()): AppHandler {
   if (t.kind === 'proxy') {
     const trust = upstreamTls(t.origin, insecure);
-    return (req, res) => proxyApp(t.origin, req, res, head(), trust, manifest, via);
+    return (req, res) => proxyApp(t.origin, req, res, head(), trust, manifest, via, swaps);
   }
   if (!existsSync(t.dir) || !statSync(t.dir).isDirectory()) throw new Error(`${t.dir}: not a folder, a URL or a port`);
-  return (req, res, path) => serveDir(res, t.dir, path, head(), req);
+  return (req, res, path) => serveDir(res, t.dir, path, head(), req, swaps.edits(req.url ?? path) ? (text) => swaps.edit(req.url ?? path, text) : undefined);
 }
 
 /**
@@ -389,11 +391,15 @@ export function startDevServer(opts: DevServerOptions): Promise<DevServer> {
   let appDir: string | null = null;
   /** `tlpt shim on`: pages load the shim (shim.ts) after the agent, ahead of the app's own scripts. */
   let shimOn = false;
-  const head = () => AGENT_TAG + (shimOn ? SHIM_TAG : '');
+  /** `tlpt drm on`: pages load the EME recorder (eme.ts) after the agent and the shim, ahead of the app's own scripts. */
+  let emeOn = false;
+  const head = () => AGENT_TAG + (shimOn ? SHIM_TAG : '') + (emeOn ? EME_TAG : '');
+  /** `tlpt swap`, and a trial's variants: files the app loads answered with others (swap.ts). */
+  const swaps = new Swaps();
   /** Serves `app` from now on. Throws, changing nothing, for a folder that isn't there. */
   const useApp = (app: string | undefined) => {
     const t = app ? appTarget(app) : null;
-    const handler = t ? appHandler(t, !!opts.insecure, opts.manifest ? '/' + opts.manifest.replace(/^\/+/, '') : '', via, head) : null;
+    const handler = t ? appHandler(t, !!opts.insecure, opts.manifest ? '/' + opts.manifest.replace(/^\/+/, '') : '', via, head, swaps) : null;
     [target, serveApp, entry, appDir] = [t, handler, t ? entryPath(t) : '/', t?.kind === 'dir' ? t.dir : null];
   };
   useApp(opts.app);
@@ -539,8 +545,8 @@ export function startDevServer(opts: DevServerOptions): Promise<DevServer> {
   const http = createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0]!;
     const file = FILES[path];
-    if (path === SHIM_PATH) {
-      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(SHIM_SCRIPT);
+    if (path === SHIM_PATH || path === EME_PATH) {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(path === SHIM_PATH ? SHIM_SCRIPT : EME_SCRIPT);
     } else if (file) {
       if (file.startsWith(SEA)) res.writeHead(200, { 'content-type': typeOf(file), 'cache-control': 'no-store' }).end(Buffer.from(sea!.getRawAsset(file.slice(SEA.length)) as ArrayBuffer));
       else if (existsSync(file)) sendFile(res, file, null, req);
@@ -564,7 +570,9 @@ export function startDevServer(opts: DevServerOptions): Promise<DevServer> {
       res.writeHead(302, { location: entry, 'cache-control': 'no-store' }).end();
     } else if (serveApp) {
       netlog.record(req, res);
-      serveApp(req, res, path);
+      const swap = swaps.whole(req.url ?? path);
+      if (swap) void swaps.send(swap, req.url ?? path, res);
+      else serveApp(req, res, path);
     } else {
       res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
     }
@@ -768,7 +776,17 @@ export function startDevServer(opts: DevServerOptions): Promise<DevServer> {
     tell(0, 'start');
     let done = 0;
     try {
-      return await runTrial(trialControl(d, stopped), spec, { id: d.id, ua: d.ua }, { paths, onProgress: (n) => tell((done = n), 'run') });
+      // A variant's swaps stand in for the person's while it runs, and the files they name are served fresh on every side.
+      const swapping = spec.variants.some((v) => v.swap.length) ? await swaps.forTrial(spec.variants.map((v) => v.swap)) : null;
+      try {
+        const r = await runTrial(trialControl(d, stopped), spec, { id: d.id, ua: d.ua }, { paths, onProgress: (n) => tell((done = n), 'run'), beforeRun: swapping?.use });
+        if (swapping) r.notes.push(...spec.variants.map((v) => `${v.name}: ${v.swap.length ? v.swap.map((x) => describeSwap({ file: x.file ?? '', with: x.with, from: x.from, to: x.to })).join('; ') : 'the app as it is'}`), 'While it ran, every device teleport serves got the running variant\'s swaps.');
+        return r;
+      } finally {
+        swapping?.end();
+      }
+    } catch (e) {
+      return { error: (e as Error).message };
     } finally {
       trialing.delete(d.id);
       tell(done, 'end');
@@ -868,6 +886,100 @@ export function startDevServer(opts: DevServerOptions): Promise<DevServer> {
     return json(res, { on: shimOn, id: d?.id ?? null, filled, names: SHIM_NAMES });
   }
 
+  /**
+   * `tlpt drm`: POST with on=1 or on=0 loads the EME recorder in every page from now, or stops, and
+   * reloads the devices into it, since a page asks for its keys as it starts. GET reads what the
+   * device's page recorded.
+   */
+  async function drm(d: Device | undefined, req: IncomingMessage, res: ServerResponse, by: Caller, kept: (kind: string, what: string, t0: number, result?: unknown, error?: string) => void) {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (req.method === 'POST') {
+      const on = url.searchParams.get('on') === '1';
+      // Asked again while on, it reloads: the person wants to see the start again.
+      const reloaded = on || on !== emeOn ? [...devices.values()].filter((x) => x.socket) : [];
+      emeOn = on;
+      for (const x of reloaded) {
+        x.socket!.send('reload');
+        emit({ type: 'call', id: x.id, by, what: `drm ${on ? 'on' : 'off'}: reloading`, phase: 'end', ms: 0 });
+      }
+      return json(res, { on, reloaded: reloaded.map((x) => x.id) });
+    }
+    if (!d) return json(res, { on: emeOn, id: null, record: null });
+    const t0 = Date.now();
+    try {
+      const record = parseRecord(await evaluate(d, EME_READ, 'drm'));
+      kept('drm', 'drm', t0, record);
+      return json(res, { on: emeOn, id: d.id, href: d.href, record });
+    } catch (e) {
+      kept('drm', 'drm', t0, undefined, (e as Error).message);
+      return json(res, { error: (e as Error).message }, 502);
+    }
+  }
+
+  /** The files this page load fetched through teleport that hold `text`, in their URL or their body, with what their maps say. */
+  async function findIn(d: Device, text: string): Promise<Found[]> {
+    const latest = new Map<string, NetEntry>();
+    for (const e of requestsOf(d)) if (e.method === 'GET' && e.status > 0 && e.status < 400) latest.set(e.url, e);
+    const out: Found[] = [];
+    for (const e of latest.values()) {
+      const b = netlog.body(e.id);
+      const body = typeof b !== 'string' && !b.base64Encoded ? b.body : '';
+      const hits = text ? body.split(text).length - 1 : 0;
+      const inUrl = !!text && e.url.includes(text);
+      if (!hits && !inUrl) continue;
+      let bundled: Found['bundled'] = null;
+      const named = /javascript/.test(e.mimeType) ? mapUrlOf(body) : null;
+      if (named) {
+        try {
+          const map =
+            inlineMap(named) ??
+            (await fetch(`http://${SELF}:${port()}${new URL(named, e.url).pathname}`, { signal: AbortSignal.timeout(10_000) }).then((r) => (r.ok && Number(r.headers.get('content-length') ?? 0) <= 64 << 20 ? r.text() : null)));
+          if (map) bundled = packageShare(JSON.parse(map), text);
+        } catch {
+          bundled = null;
+        }
+      }
+      const f = { url: e.url, type: e.mimeType, bytes: e.bytes, hits, inUrl, versions: hits ? versionsNear(body, text) : [], bundled };
+      out.push({ ...f, verdict: verdictOf(f) });
+    }
+    return out.sort((a, b) => Number(b.verdict === 'own file') - Number(a.verdict === 'own file') || b.hits - a.hits).slice(0, 20);
+  }
+
+  /** For each swap, the paths this page load fetched that it applies to. */
+  function loadedBy(d: Device | undefined, files: string[]): Record<string, string[]> {
+    const paths = d ? [...new Set(requestsOf(d).map((e) => e.url.replace(/^https?:\/\/[^/]+/, '').split(/[?#]/)[0]!))] : [];
+    return Object.fromEntries(files.map((f) => [f, paths.filter((p) => p.includes(f)).slice(0, 8)]));
+  }
+
+  /**
+   * `tlpt swap`: POST adds, replaces or removes a rule, and reloads the devices so it shows; GET says
+   * what each rule has done. Each change is kept in the journal.
+   */
+  async function swap(d: Device | undefined, req: IncomingMessage, res: ServerResponse, by: Caller, kept: (kind: string, what: string, t0: number, result?: unknown, error?: string) => void) {
+    const state = (reloaded: string[]) => ({ swaps: swaps.rules, loaded: loadedBy(d, swaps.rules.map((r) => r.file)), reloaded });
+    if (req.method !== 'POST') return json(res, state([]));
+    if (!serveApp) return json(res, { error: 'swap works on an app that loads through teleport: start it with the app, such as tlpt 5173' }, 409);
+    const t0 = Date.now();
+    const ask = (await jsonBody(req)) as SwapAsk & { reload?: boolean };
+    const what = ask.off ? `swap off${ask.file ? ` ${ask.file}` : ''}` : `swap ${describeSwap({ file: ask.file ?? '', with: ask.with, from: ask.from, to: ask.to })}`;
+    let changed;
+    try {
+      changed = await swaps.ask(ask);
+    } catch (e) {
+      kept('swap', what, t0, undefined, (e as Error).message);
+      return json(res, { error: (e as Error).message }, 400);
+    }
+    // A rule shows on the next load, so the pages load again unless asked not to.
+    const reloaded = ask.reload === false || !changed.length ? [] : [...devices.values()].filter((x) => x.socket);
+    for (const x of reloaded) {
+      x.socket!.send('reload');
+      emit({ type: 'call', id: x.id, by, what: `${what}: reloading`, phase: 'end', ms: 0 });
+    }
+    const r = state(reloaded.map((x) => x.id));
+    kept('swap', what, t0, r);
+    return json(res, r);
+  }
+
   /** The API under the key: `rest` is the endpoint. The `x-teleport` header only names the caller for the console. */
   async function api(rest: string, url: URL, req: IncomingMessage, res: ServerResponse) {
     const q = (k: string) => url.searchParams.get(k);
@@ -907,6 +1019,8 @@ export function startDevServer(opts: DevServerOptions): Promise<DevServer> {
     }
     if (rest === 'live') return json(res, [...devices.values()].map((x) => ({ ...snapshot(x, 0), points: undefined, requests: undefined })));
     if (rest === 'shim') return shim(d, req, res, by);
+    if (rest === 'drm') return drm(d, req, res, by, kept);
+    if (rest === 'swap') return swap(d, req, res, by, kept);
     // A test run takes a device for itself: the one it names, else the first nobody holds.
     if (rest === 'reserve') {
       if (req.method !== 'POST') return json(res, { error: 'use POST' }, 405);
@@ -930,6 +1044,11 @@ export function startDevServer(opts: DevServerOptions): Promise<DevServer> {
     }
     if (!d) return json(res, { error: q('id') ? 'no such device' : 'no device connected' }, 404);
     if (rest === 'presses') return json(res, pressesOf(d, Number(q('seconds')) || 60));
+    if (rest === 'find') {
+      const text = q('text') ?? '';
+      if (!text) return json(res, { error: 'find needs the text to look for' }, 400);
+      return json(res, { text, files: await findIn(d, text) });
+    }
     if (rest === 'device') return json(res, snapshot(d, Number(q('seconds')) || 60));
     if (rest === 'errors') return json(res, { id: d.id, href: d.href, engine: describeUa(d.ua), total: d.errors.total, errors: d.errors.list() });
     if (rest === 'network') return json(res, networkOf(d, q('url') ?? '', Number(q('minMs')) || 0, q('failed') === '1', Number(q('limit')) || 50));
