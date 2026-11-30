@@ -1398,7 +1398,9 @@ export class Console {
         return `${r ? (r.failed ? p.bad(G.no) : p.accent(G.yes)) : p.faint(G.sep)} ${pad(r ? p.ink(id) : p.muted(id), 9)}${pad(r ? p.faint(hm(r.at)) : '', 5)}`;
       });
       out.push('');
-      for (let i = 0; i < cells.length; i += 2) out.push(truncate(cells.slice(i, i + 2).join('  '), w));
+      // Two to a row while two fit, else one: a narrow pane never cuts a probe's name.
+      const per = cells.length > 1 && width(cells.slice(0, 2).join('  ')) <= w ? 2 : 1;
+      for (let i = 0; i < cells.length; i += per) out.push(truncate(cells.slice(i, i + per).join('  '), w));
     } else if (e.name === 'capture' && !this.results.has('capture') && target) {
       const v = this.tracks.get(target.id)?.v;
       if (v) {

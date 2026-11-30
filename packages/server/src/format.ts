@@ -688,6 +688,26 @@ export function formatSpeed(r: SpeedReport, p: Paint, cols: number, ctx: Context
   return block(p, cols, probeHead(p, 'speed', ctx.id, r.ms), rows(p, cols, list));
 }
 
+/**
+ * A block whose head is parts joined by ·: the parts that don't fit the width go to the first detail
+ * lines, flowed, so a narrow terminal loses none of them to a cut.
+ */
+function fitBlock(p: Paint, cols: number, parts: string[], detail: string[], tone: Tone = 'ink'): string[] {
+  const room = cols - 1 - width(bullet(tone)) - 1;
+  const kept = parts.filter(Boolean);
+  let n = kept.length;
+  while (n > 1 && width(dotted(kept.slice(0, n))) > room) n--;
+  const rest = kept.slice(n);
+  // A line that still doesn't fit wraps under its own indent, rather than being cut.
+  const room2 = cols - 1 - indent();
+  const fitted = detail.flatMap((l) => {
+    if (width(l) <= room2) return [l];
+    const lead = /^ */.exec(l)![0].length;
+    return wrapStyled(l.slice(lead), Math.max(8, room2 - lead)).map((x) => ' '.repeat(lead) + x);
+  });
+  return block(p, cols, dotted(kept.slice(0, n)), [...(rest.length ? flow(rest, room2) : []), ...fitted], tone);
+}
+
 /** Short names for robustness levels, so a key system's levels fit one row. */
 const LEVEL_SHORT: Record<string, string> = { HW_SECURE_ALL: 'HW_ALL', HW_SECURE_DECODE: 'HW_DEC', HW_SECURE_CRYPTO: 'HW_CRY', SW_SECURE_DECODE: 'SW_DEC', SW_SECURE_CRYPTO: 'SW_CRY', '': 'none' };
 const shortKs = (ks: string) => ks.replace(/^(com|org)\.(widevine|microsoft|w3|apple)\./, '').replace(/^alpha$/, 'widevine').replace(/^fps/, 'fairplay');
@@ -706,15 +726,26 @@ export function formatDrmProbe(r: DrmReport, p: Paint, cols: number, ctx: Contex
     for (const [kind, codecs] of [['video', VIDEO_CODECS], ['audio', AUDIO_CODECS]] as const) {
       const took = codecs.map(([c]) => c).filter((c) => s[kind][c]);
       const not = codecs.map(([c]) => c).filter((c) => !s[kind][c]);
-      if (!named) d.push(`  ${p.faint(kind)}  ${took.join(', ') || p.faint('none')}${not.length && took.length ? p.faint(`  not ${not.join(', ')}`) : ''}`);
+      if (!named) d.push(...flow([`${p.faint(kind)}  ${took.join(', ') || p.faint('none')}`, not.length && took.length ? p.faint(`not ${not.join(', ')}`) : ''], room - 2).map((l) => `  ${l}`));
       else {
         took.forEach((c, i) => cells.push([i ? '' : kind, c, ...levels.map((l) => mark(s[kind][c], l))]));
         if (!took.length) cells.push([kind, p.faint('none'), ...levels.map(() => '')]);
         if (not.length) notTaken.push(`${kind} ${not.join(', ')}`);
       }
     }
-    if (named) d.push(...table(p, cols - indent(), ['', '', ...levels.map((l) => LEVEL_SHORT[l] ?? l)], cells, 2));
-    if (notTaken.length) d.push(p.faint(`  not taken: ${notTaken.join(' · ')}`));
+    if (named) {
+      const grid = table(p, cols - indent(), ['', '', ...levels.map((l) => LEVEL_SHORT[l] ?? l)], cells, 2);
+      // Too narrow for a column per level: each codec says the levels it is granted, and wraps.
+      if (grid.every((l) => width(l) <= room && !l.includes(G.ellipsis))) d.push(...grid);
+      else
+        for (const [kind, codecs] of [['video', VIDEO_CODECS], ['audio', AUDIO_CODECS]] as const)
+          for (const [c] of codecs.filter(([c]) => s[kind][c])) {
+            const got = levels.filter((l) => s[kind][c]!.includes(l)).map((l) => LEVEL_SHORT[l] ?? l);
+            const lead = `  ${kind} ${c}  `;
+            wrap(got.join(' ') || p.faint('none'), Math.max(8, room - width(lead))).forEach((l, i) => d.push((i ? ' '.repeat(width(lead)) : lead) + l));
+          }
+    }
+    if (notTaken.length) d.push(...flow([`not taken: ${notTaken[0]}`, ...notTaken.slice(1)], room - 2).map((l) => `  ${p.faint(l)}`));
     const sch = Object.entries(s.schemes).map(([k, v]) => `${k} ${v === 'yes' ? G.yes : v === 'no' ? G.no : v === null ? G.none : v}`);
     const hd = s.hdcp ? `hdcp ${hdcpOf(s) ?? 'none usable'}` : r.policy ? '' : '';
     const yn = (b: boolean | null) => (b === null ? G.none : b ? G.yes : G.no);
@@ -723,13 +754,18 @@ export function formatDrmProbe(r: DrmReport, p: Paint, cols: number, ctx: Contex
   if (r.prefixed) {
     d.push(p.bold('prefixed EME') + p.faint('  canPlayType with a key system'));
     const w = Math.max(...Object.keys(r.prefixed).map((k) => width(shortKs(k)))) + 2;
-    for (const [ks, row] of Object.entries(r.prefixed)) d.push(`  ${pad(shortKs(ks), w)}${PREFIXED_CODECS.map(([c]) => `${c} ${row[c] === 'probably' || row[c] === 'maybe' ? G.yes : row[c] === null ? G.none : G.no}`).join('  ')}`);
+    for (const [ks, row] of Object.entries(r.prefixed)) {
+      const marks = PREFIXED_CODECS.map(([c]) => `${c} ${row[c] === 'probably' || row[c] === 'maybe' ? G.yes : row[c] === null ? G.none : G.no}`).join('  ');
+      // The key system's name beside its codecs while they fit, else above them.
+      if (2 + w + width(marks) <= room) d.push(`  ${pad(shortKs(ks), w)}${marks}`);
+      else d.push(`  ${shortKs(ks)}`, ...wrap(marks, room - 4).map((l) => `    ${l}`));
+    }
   }
   if (r.absent.length) d.push(...wrap(`not there: ${r.absent.map(shortKs).join(', ')}`, room).map((l) => p.faint(l)));
   if (r.unanswered.length) d.push(...wrap(`no answer: ${r.unanswered.map(shortKs).join(', ')}`, room).map((l) => p.warn(l)));
   for (const n of r.notes) d.push(...wrapStyled(p.muted(clean(n)), room));
-  const head = probeHead(p, 'drm', ctx.id, r.wallMs, [r.systems.length ? r.systems.map((x) => shortKs(x.ks)).join(', ') : 'no key system', r.asked ? plural(r.asked, 'request') : '']);
-  return block(p, cols, head, d, r.unanswered.length || r.cut ? 'warn' : 'ink');
+  const parts = [`probe drm${dut(p, ctx.id)}`, r.systems.length ? r.systems.map((x) => shortKs(x.ks)).join(', ') : 'no key system', r.asked ? plural(r.asked, 'request') : '', r.wallMs !== null ? `${ms(r.wallMs)} on the device` : ''];
+  return fitBlock(p, cols, parts, d, r.unanswered.length || r.cut ? 'warn' : 'ink');
 }
 
 /** drm: what the device could do, what the app asked for, what it got; then the gaps and when each step happened. */
@@ -741,7 +777,14 @@ export function formatDrm(a: DrmAnswer & { id?: string | null; reloaded?: string
   const d: string[] = [];
   const flagged = (f: DrmAnswer['rows'][number]['flag'], s: string) => (f === 'bad' ? p.bad(s) : f === 'gap' ? p.warn(s) : s);
   const cells = a.rows.map((r) => [r.what, clean(r.capable) || G.none, clean(r.asked) || G.none, flagged(r.flag, clean(r.got) || G.none), r.flag === 'bad' ? p.bad(G.no) : r.flag === 'gap' ? p.warn(G.alert) : '']);
-  d.push(...table(p, cols - indent(), ['', a.matrixFrom ? 'device can' : 'device can (no probe)', 'app asked', 'app got', ''], cells, 0));
+  const grid = table(p, cols - indent(), ['', a.matrixFrom ? 'device can' : 'device can (no probe)', 'app asked', 'app got', ''], cells, 0);
+  if (grid.every((l) => width(l) <= room && !l.includes(G.ellipsis))) d.push(...grid);
+  else
+    // Too narrow for three columns: each row's name, then its three values flowed under it.
+    for (const r of a.rows) {
+      d.push(r.flag === 'bad' ? p.bad(`${G.no} ${r.what}`) : r.flag === 'gap' ? p.warn(`${G.alert} ${r.what}`) : r.what);
+      d.push(...flow([`can ${clean(r.capable) || G.none}`, `asked ${clean(r.asked) || G.none}`, flagged(r.flag, `got ${clean(r.got) || G.none}`)], room - 2).map((l) => `  ${l}`));
+    }
   for (const g of a.gaps) wrap(clean(g), room - 2).forEach((l, i) => d.push(`${i ? '  ' : `${p.warn(G.alert)} `}${l}`));
   if (a.timeline.length) d.push(...flow(a.timeline.map((t) => `${t.what} ${t.t} ms${t.note ? ` ${p.bad(clean(t.note))}` : ''}`), room).map((l) => p.muted(l)));
   if (a.pssh.length) d.push(p.faint(`init data names ${a.pssh.join(', ')}`));
@@ -752,7 +795,7 @@ export function formatDrm(a: DrmAnswer & { id?: string | null; reloaded?: string
     const when = Number.isNaN(at.getTime()) ? clean(a.matrixFrom) : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
     d.push(p.faint(`device column from probe drm at ${when}; --probe asks again`));
   }
-  return block(p, cols, dotted([`drm${dut(p, ctx.id)}`, `granted ${shortKs(a.keySystem)}`, a.gaps.length ? plural(a.gaps.length, 'gap') : 'no gap']), d, a.rows.some((r) => r.flag === 'bad') ? 'bad' : a.gaps.length ? 'warn' : 'good');
+  return fitBlock(p, cols, [`drm${dut(p, ctx.id)}`, `granted ${shortKs(a.keySystem)}`, a.gaps.length ? plural(a.gaps.length, 'gap') : 'no gap'], d, a.rows.some((r) => r.flag === 'bad') ? 'bad' : a.gaps.length ? 'warn' : 'good');
 }
 
 interface SwapAnswer {
@@ -764,16 +807,17 @@ interface SwapAnswer {
 /** The swaps in place, each with what it has done and the files of this page load it applies to. */
 export function formatSwap(a: SwapAnswer, p: Paint, cols: number): string[] {
   if (!a.swaps.length) return block(p, cols, dotted(['no swap', a.reloaded.length ? `reloading ${a.reloaded.join(', ')}` : '']), [p.faint('swap <file> <other> answers a file the app loads with another; swap --find <text> says which file holds a library')]);
-  const list = a.swaps.map((r): [string, string[]] => {
+  const room = cols - 1 - indent();
+  const home = process.env.HOME;
+  const d = a.swaps.flatMap((r) => {
     const loaded = a.loaded[r.file] ?? [];
-    const home = process.env.HOME;
     const other = r.with !== undefined ? clean(home && r.with.startsWith(home + '/') ? '~' + r.with.slice(home.length) : r.with) : '';
-    const what = r.with !== undefined ? `${G.right} ${middle(other, Math.max(24, cols - 40))}` : `${clean(JSON.stringify(r.from))} ${G.right} ${clean(JSON.stringify(r.to ?? ''))}`;
+    const what = r.with !== undefined ? `${G.right} ${middle(other, Math.max(8, room - width(r.file) - 5))}` : `${clean(JSON.stringify(r.from))} ${G.right} ${clean(JSON.stringify(r.to ?? ''))}`;
     const done = r.with !== undefined ? (r.served ? plural(r.served, 'answer') : p.faint('not asked for yet')) : r.replaced ? `${plural(r.replaced, 'occurrence')} replaced` : r.missed ? p.warn(`text not found in ${plural(r.missed, 'file')}`) : p.faint('not asked for yet');
-    const where = loaded.length > 1 ? p.warn(`matches ${loaded.length} files: ${loaded.slice(0, 3).map(clean).join(', ')}`) : loaded.length ? p.faint(clean(loaded[0]!)) : p.faint('no file of this page load matches yet');
-    return [clean(r.file), [what, done, where]];
+    const where = loaded.length > 1 ? p.warn(`matches ${loaded.length} files: ${loaded.slice(0, 3).map((x) => middle(clean(x), room - 2)).join(', ')}`) : loaded.length ? p.faint(middle(clean(loaded[0]!), room - 2)) : p.faint('no file of this page load matches yet');
+    return [...wrapStyled(`${p.bold(clean(r.file))} ${what}`, room), ...flow([done, where], room - 2).map((l) => `  ${l}`)];
   });
-  return block(p, cols, dotted([plural(a.swaps.length, 'swap'), a.reloaded.length ? `reloading ${a.reloaded.join(', ')}` : '']), rows(p, cols, list));
+  return fitBlock(p, cols, [plural(a.swaps.length, 'swap'), a.reloaded.length ? `reloading ${a.reloaded.join(', ')}` : ''], d);
 }
 
 const VERDICT: Record<Found['verdict'], string> = {
@@ -787,17 +831,21 @@ const VERDICT: Record<Found['verdict'], string> = {
 export function formatFind(a: { text: string; files: Found[] }, p: Paint, cols: number, ctx: Context = {}): string[] {
   const origin = ctx.href ? new URL(ctx.href).origin : null;
   if (!a.files.length) return block(p, cols, dotted([`find ${clean(a.text)}`, 'in no file of this page load']), [p.faint('only files that came through teleport since the page loaded are read; reload it, or try the package name')]);
-  const list = a.files.map((f): [string, string[]] => [
-    middle(clean(shown(f.url, origin)), 40),
-    [
-      f.verdict === 'own file' ? p.good(VERDICT[f.verdict]) : f.verdict === 'bundled' ? p.warn(VERDICT[f.verdict]) : VERDICT[f.verdict],
-      bytes(f.bytes),
-      f.hits ? plural(f.hits, 'time') : 'in its URL',
-      f.versions.length ? `version ${f.versions.join(', ')}` : '',
-      f.bundled?.sources ? `${Math.round(f.bundled.share * 100)}% of it from ${plural(f.bundled.sources, 'source')} (${f.bundled.examples.map(clean).join(', ')})` : '',
-    ],
+  const room = cols - 1 - indent();
+  const d = a.files.flatMap((f) => [
+    middle(clean(shown(f.url, origin)), room),
+    ...flow(
+      [
+        f.verdict === 'own file' ? p.good(VERDICT[f.verdict]) : f.verdict === 'bundled' ? p.warn(VERDICT[f.verdict]) : VERDICT[f.verdict],
+        bytes(f.bytes),
+        f.hits ? plural(f.hits, 'time') : 'in its URL',
+        f.versions.length ? `version ${f.versions.join(', ')}` : '',
+        f.bundled?.sources ? `${Math.round(f.bundled.share * 100)}% of it from ${plural(f.bundled.sources, 'source')} (${f.bundled.examples.map(clean).join(', ')})` : '',
+      ],
+      room - 2,
+    ).map((l) => `  ${l}`),
   ]);
-  return block(p, cols, dotted([`find ${clean(a.text)}${dut(p, ctx.id)}`, plural(a.files.length, 'file')]), rows(p, cols, list));
+  return fitBlock(p, cols, [`find ${clean(a.text)}${dut(p, ctx.id)}`, plural(a.files.length, 'file')], d);
 }
 
 export function formatProbe(name: string, result: unknown, p: Paint, cols: number, ctx: Context = {}): string[] {

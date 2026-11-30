@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { paint } from '../src/tui.js';
+import { width } from '../src/text.js';
 import { humanize } from '../src/format.js';
 import { argsFromWords, COMMANDS } from '../src/q.js';
 import { startDevServer, type DevServer } from '../src/server.js';
@@ -214,5 +215,14 @@ describe('swap, as a command', () => {
     expect(found).toMatch(/bundled with other code/);
     expect(found).toMatch(/version 4.3.2/);
     expect(found).toMatch(/40% of it/);
+    // Resized down to a narrow terminal, every line still fits and none is cut off at its end.
+    for (let cols = 30; cols <= 140; cols += 5)
+      for (const l of [
+        ...humanize('swap', {}, { swaps: [{ file: 'player', with: '/a/very/long/path/to/a/build/of/the/player/library-4.3.0.min.js', served: 2, replaced: 0, missed: 0 }], loaded: { player: ['/vendor/player.1a2b3c4d5e6f.js'] }, reloaded: [] }, 'k3x9q2ab', p, cols),
+        ...humanize('swap', { find: 'vplayer' }, { text: 'vplayer', files: [{ url: 'http://tv.test/static/js/main.4f9a2c1b.chunk.js', type: 'application/javascript', bytes: 812048, hits: 12, inUrl: false, versions: ['4.3.2'], bundled: { sources: 30, ofThem: 300, share: 0.4, examples: ['vplayer/lib/a.js'] }, verdict: 'bundled' }] }, 'k3x9q2ab', p, cols),
+      ]) {
+        expect(width(strip(l)), `${cols}: ${strip(l)}`).toBeLessThanOrEqual(cols - 1);
+        expect(strip(l), `${cols}`).not.toMatch(/…$/);
+      }
   });
 });

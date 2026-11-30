@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { compareDrm, DRM_SCRIPT, EME_READ, EME_SCRIPT, parseDrm, parseRecord, psshSystems } from '../src/eme.js';
 import { formatDrm, formatDrmProbe } from '../src/format.js';
 import { paint } from '../src/tui.js';
+import { width } from '../src/text.js';
 
 const plain = paint('none');
 
@@ -168,6 +169,12 @@ describe('the EME recorder', () => {
     expect(a.gaps.join('\n')).toMatch(/1 request refused before widevine was granted \(at HW_SECURE_ALL\)/);
     expect(a.pssh).toEqual(['widevine']);
     expect(a.timeline.map((t) => t.what)).toEqual(['first request', 'granted', 'MediaKeys', 'attached', 'session', 'licence request', 'licence in', 'key usable']);
+    // Every width a terminal is resized to: nothing past the edge, and nothing cut off at its end.
+    for (let cols = 30; cols <= 140; cols += 5)
+      for (const l of [...formatDrm(a, plain, cols), ...formatDrmProbe(matrix, plain, cols)]) {
+        expect(width(l), `${cols}: ${l}`).toBeLessThanOrEqual(cols - 1);
+        expect(l, `${cols}`).not.toMatch(/…$/);
+      }
     const lines = formatDrm(a, plain, 110).join('\n');
     if (process.env.SHOW) console.log(lines);
     expect(lines).toMatch(/granted widevine/);
