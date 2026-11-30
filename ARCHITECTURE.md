@@ -302,7 +302,11 @@ than cutting what was printed for another width; the log gets its first line. Th
 explorer of the entry: its runs this session, whoever asked; for what only reads (errors, requests,
 the last minute, what each key sends) the answer asked again every 2 s while it is on screen, which
 the laptop answers without the device; and for the remote, the presses the device's samples already
-hold. While something runs, the region redraws every 120 ms for its beam and its portal, and only then. Everything a device says passes through `printable`
+hold. Everything Enter starts is marked as running when it is pressed, whatever it is and wherever it runs:
+its entry's portal and name light in the list, its beam is drawn on the right, and the input line says
+it runs where it would say what Enter does. Until it answers, Enter won't start the same entry on that
+device again, a reload asked for isn't asked again while the device comes back, and an app typed in
+the input isn't replaced while it is being set up. While something runs, the region redraws every 120 ms for its beam and its portal, and only then. Everything a device says passes through `printable`
 before it is styled: no escape or control character of the page's reaches the terminal, so a
 page can't retitle the window, clear the screen or write the clipboard of whoever is watching.
 

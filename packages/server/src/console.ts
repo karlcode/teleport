@@ -227,6 +227,11 @@ export interface InputView {
   /** A mistake, said in red; otherwise the keys that act now. */
   error: string | null;
   hint: string;
+  /**
+   * In place of the hint: what this console started that is still running, where Enter would start
+   * it again (the highlighted entry, or an app being served), with a turning portal. Enter won't.
+   */
+  running?: string | null;
   /** The device a line runs on, and how it is: live, quiet a few seconds, or gone quiet. */
   on: string | null;
   tone?: 'good' | 'warn' | 'bad';
@@ -347,11 +352,13 @@ function listLines(s: ViewState, w: number, h: number): string[] {
     const on = i === s.at;
     const sel = on ? p.ink(G.sel) : ' ';
     const mark = r.running ? p.accent(portal) : r.failed ? p.bad(G.no) : ' ';
+    // What runs lights up in the accent, its name as well as its portal, so it is found at a glance.
+    const lit = (s: string) => (r.running ? p.accent(s) : p.ink(s));
     if (r.kind === 'group') {
-      const name = on ? p.bold(p.ink(r.name)) : r.open ? p.ink(r.name) : p.muted(r.name);
+      const name = on ? p.bold(lit(r.name)) : r.running ? lit(r.name) : r.open ? p.ink(r.name) : p.muted(r.name);
       out.push(`${sel} ${pad(name, wide ? 11 : 12)}${mark}${wide && r.status ? ' ' + r.status : ''}`);
     } else {
-      const name = on ? p.bold(p.ink(r.name)) : p.muted(r.name);
+      const name = on ? p.bold(lit(r.name)) : r.running ? lit(r.name) : p.muted(r.name);
       // With room, what it shows now follows its name; narrow, only whether it runs or failed.
       out.push(`${wide ? '  ' : ' '}${sel} ${r.key ? p.accent(r.key) : ' '} ${pad(name, 9)}${mark}${wide && r.status ? ' ' + r.status : ''}`);
     }
@@ -542,7 +549,10 @@ function inputLine(s: ViewState, cols: number): string {
   // What Enter does is the one action offered here, so it is the most visible thing on the line, not
   // the faintest: the key on an accent plate, as the keys under it are on plates, and its words in ink.
   const does = /^enter (.+)$/.exec(iv.hint);
-  const hint = does && s.color !== 'none' ? `${p.inverse(p.accent(' enter '))} ${p.ink(does[1]!)}` : p.faint(iv.hint);
+  // Something Enter started still runs: the plate gives way to a turning portal and what runs, so the
+  // press is seen to have done something, and Enter is plainly not on offer again until it ends.
+  const portal = G.portal[Math.floor(s.now / BEAM_MS) % G.portal.length]!;
+  const hint = iv.running ? `${p.accent(portal)} ${p.ink(iv.running)}` : does && s.color !== 'none' ? `${p.inverse(p.accent(' enter '))} ${p.ink(does[1]!)}` : p.faint(iv.hint);
   const said = s.notice ? p.ink(s.notice) : iv.error ? p.bad(`${G.no} ${iv.error}`) : hint;
   // The text takes what it needs and what is said follows it, cut to fit; a mistake or a notice
   // keeps up to half the line, the text scrolling to its caret in the rest. The device gives way first.
@@ -585,8 +595,9 @@ interface Track {
   heap: { mb: number; limit: number } | null;
 }
 
-/** Something running on a device. */
+/** Something running: on a device, or for a command that only reads this laptop, on none. */
 interface Busy {
+  /** The device it runs on; '' for a command that runs on this laptop alone. */
   id: string;
   kind: 'capture' | 'trial' | 'probe' | 'eval' | 'keys' | 'call';
   /** The list's entry it belongs to, whose side shows it. */
@@ -747,6 +758,8 @@ export class Console {
   private sending = false;
   private trail: string[] = [];
   private spinner: NodeJS.Timeout | null = null;
+  /** An app typed in the input that tlpt is setting out to serve, until it serves it or says why not. */
+  private connecting: string | null = null;
   private align: NodeJS.Timeout | null = null;
   private watchdog: NodeJS.Timeout | null = null;
   private closed = false;
@@ -1300,9 +1313,13 @@ export class Console {
     // What Enter does now, and nothing else: it is the one thing on this line that changes with what
     // is typed or highlighted. The keys that don't change are on the line under it, once.
     const hint = app ? [app] : typed ? [!this.taken(sug)?.waits ? 'enter runs it' : 'enter lists what it takes'] : [enterSays(at)];
+    // With nothing typed, Enter would start the highlighted entry again: while this console's run of it
+    // goes, the line says that instead. An app on its way to being served says so whatever is highlighted.
+    const own = !typed && !isGroup(at) ? this.ownRun(at, target?.id) : undefined;
+    const running = this.connecting && !typed ? `serving ${appName(this.connecting)}` : own ? `${own.what} running${own.id ? ` on ${own.id}` : ''}` : null;
     const silent = target?.session.lastFrameAt ? this.now() - target.session.lastFrameAt : 0;
     const tone = !target ? undefined : silent >= DEAD_MS ? 'bad' : silent >= SILENT_MS || this.reloads.has(target.id) ? 'warn' : 'good';
-    return { text: this.input, caret: this.caret, error: this.error, hint: hint.join(sp()), on: /(?:^|\s)--id\s+(\S+)/.exec(this.input)?.[1] ?? target?.id ?? null, tone };
+    return { text: this.input, caret: this.caret, error: this.error, hint: hint.join(sp()), running, on: /(?:^|\s)--id\s+(\S+)/.exec(this.input)?.[1] ?? target?.id ?? null, tone };
   }
 
   // ---- The right side -------------------------------------------------------------------------------
@@ -1456,7 +1473,7 @@ export class Console {
     const own = b === this.ownTrial();
     const under = [
       ...(b.who ? [`${b.who} ${b.what}`] : b.what !== b.entry ? [b.what] : []),
-      `on ${b.id}`,
+      ...(b.id ? [`on ${b.id}`] : []),
       ...(b.kind === 'capture' ? ['press keys on the device now'] : []),
       ...(own ? [this.escArmed > now ? 'esc again to stop it' : 'esc stops it'] : []),
     ];
@@ -1644,15 +1661,20 @@ export class Console {
 
   /** A spinner timer, only while something runs. */
   private spin() {
-    if (this.spinner || !this.busy.size || this.plain) return;
+    if (this.spinner || !this.moving() || this.plain) return;
     this.spinner = setInterval(() => {
-      if (!this.busy.size) {
+      if (!this.moving()) {
         clearInterval(this.spinner!);
         this.spinner = null;
       }
       this.render();
     }, SPIN_MS);
     this.spinner.unref?.();
+  }
+
+  /** Something runs, so its portals turn: a command, or an app on its way to being served. */
+  private moving(): boolean {
+    return this.busy.size > 0 || !!this.connecting;
   }
 
   close() {
@@ -1699,6 +1721,22 @@ export class Console {
   private clash(id: string, wanted: string): string | null {
     for (const b of this.busy.values()) if (b.id === id && (b.kind === 'capture' || b.kind === 'trial')) return `a ${b.kind} is running on ${id}; a ${wanted} now would measure it`;
     return null;
+  }
+
+  /** This console's own run of an entry, still going on that device; one that runs on no device matches any. */
+  private ownRun(name: string, id: string | undefined): Busy | undefined {
+    for (const b of this.busy.values()) if (!b.who && b.entry === name && (!b.id || !id || b.id === id)) return b;
+    return undefined;
+  }
+
+  /**
+   * Why Enter won't start an entry again: this console's run of it hasn't answered. A second would
+   * queue behind the first on the device and measure it, and its answer would land on top.
+   */
+  private again(name: string, id: string | undefined): string | null {
+    const b = this.ownRun(name, id);
+    if (!b) return null;
+    return `${b.what} is already running${b.id ? ` on ${b.id}` : ''}${sp()}${b.stop ? 'esc twice stops it' : 'its answer opens on the right'}`;
   }
 
   private noDut(): string {
@@ -1837,8 +1875,11 @@ export class Console {
       this.edit(`${e.name} `, e.name.length + 1);
       return this.render();
     }
-    // Those with a letter run as the letter does; the rest as their name typed alone.
+    // Those with a letter run as the letter does; the rest as their name typed alone. One of this
+    // console's still running says so, for a moment, in place of starting again.
     const dut = this.target();
+    const again = c && !Console.DEFAULTS[e.name] && !c.local ? this.again(e.name, dut?.id) : null;
+    if (again) return this.tell(again);
     if (dut && (!c || Console.DEFAULTS[e.name])) {
       const fail = this.act(e, dut);
       return fail ? this.tell(fail) : this.render();
@@ -1869,14 +1910,20 @@ export class Console {
         this.o.openDevtools(dut.id);
         this.say('routine', `DevTools for ${p.bold(dut.id)}${sp()}${p.link(inspectUrl(this.o.port, this.o.key, dut.id))}`, [], undefined, true);
         return null;
-      case 'reload':
+      case 'reload': {
+        // A second reload while the first comes back cuts its load short; the first one's countdown runs.
+        const due = this.reloads.get(dut.id);
+        if (due !== undefined && due > this.now()) return `${dut.id} is reloading${sp()}${Math.ceil((due - this.now()) / 1000)} s to come back`;
         this.o.reload(dut.id);
         this.reloading(dut.id);
         this.say('routine', `${p.bold(dut.id)} reloading${sp()}${Math.round(RELOAD_ASKED_MS / 1000)} s to come back`);
         return null;
+      }
     }
     const clash = e.name === 'capture' || e.name === 'survey' ? this.clash(dut.id, e.name) : null;
     if (clash) return clash;
+    const again = this.again(e.name, dut.id);
+    if (again) return again;
     const [args, line] = Console.DEFAULTS[e.name] ?? [{}, e.name];
     void this.perform(e.cmd!, args, dut.id, line);
     return null;
@@ -2023,13 +2070,14 @@ export class Console {
     const kind = (c.name === 'try' ? 'trial' : ['capture', 'trial', 'probe', 'eval', 'keys'].includes(c.name) ? c.name : 'call') as Busy['kind'];
     this.at = c.name;
     this.paneTop = 0;
-    if (id && ['capture', 'trial', 'try', 'probe', 'eval', 'keys', 'survey', 'verify', 'hear', 'replay'].includes(c.name)) {
-      // The length q.ts sends: none is the default, and 0 or less is 1 s, not 10.
-      const seconds = kind === 'capture' ? Math.min(Math.max(Number(args.seconds ?? CAPTURE_S) || 1, 1), CAPTURE_S) : c.name === 'hear' ? Math.min(Math.max(Number(args.seconds ?? 10) || 1, 1), 60) : undefined;
-      this.busy.set(token, { id, kind, entry: c.name, who: '', what: kind === 'capture' ? 'capture' : line.replace(/\s*--id\s+\S+/, ''), since: this.now(), seconds, line, stop });
-      this.spin();
-      this.render();
-    }
+    // Whatever runs is marked the moment Enter is pressed, however long it takes: its portal turns in
+    // the list, its beam is drawn on the right, and the input line says it runs. One that answers from
+    // this laptop alone in less than a frame is never drawn: the screen redraws once a frame.
+    // The length q.ts sends: none is the default, and 0 or less is 1 s, not 10.
+    const seconds = !id ? undefined : kind === 'capture' ? Math.min(Math.max(Number(args.seconds ?? CAPTURE_S) || 1, 1), CAPTURE_S) : c.name === 'hear' ? Math.min(Math.max(Number(args.seconds ?? 10) || 1, 1), 60) : undefined;
+    this.busy.set(token, { id: id ?? '', kind, entry: c.name, who: '', what: kind === 'capture' ? 'capture' : line.replace(/\s*--id\s+\S+/, ''), since: this.now(), seconds, line, stop });
+    this.spin();
+    this.render();
     const since = this.now();
     try {
       const data = await runData(c, args, this.o.port, this.o.cwd ?? process.cwd(), id, 'console', stop?.signal);
@@ -2288,10 +2336,16 @@ export class Console {
   private run(line: string): void {
     // A port, an address or a folder: the app to serve from now on.
     if (this.o.connect && isApp(line)) {
+      if (this.connecting) return this.fail(`${appName(this.connecting)} is still being set up${sp()}type it again once it is served`);
+      this.connecting = line;
       this.closePalette();
+      this.spin();
       this.render();
-      void this.o.connect(line).then((why) => {
-        if (!why || this.closed) return;
+      // A connect that throws says why as one that refuses does, so the input is never left waiting on it.
+      void this.o.connect(line).catch((e: unknown) => firstLine(e)).then((why) => {
+        this.connecting = null;
+        if (this.closed) return;
+        if (!why) return this.render();
         // Typed again where it was, with why, unless something else was typed since.
         if (!this.input) this.edit(line, line.length);
         this.fail(why);
@@ -2337,6 +2391,8 @@ export class Console {
     if (onDut && !id) return this.fail(this.noDut());
     const clash = (c.name === 'capture' || c.name === 'trial' || c.name === 'try' || c.name === 'replay') && id ? this.clash(id, c.name) : null;
     if (clash) return this.fail(clash);
+    const again = this.again(c.name, id);
+    if (again) return this.fail(again);
     this.closePalette();
     this.render();
     void this.perform(c, args, id, line);
@@ -2344,6 +2400,8 @@ export class Console {
 
   private fail(why: string) {
     this.error = why;
+    // A notice still up would say something older over it.
+    this.notice = null;
     this.render();
   }
 }

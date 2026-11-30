@@ -275,8 +275,14 @@ wrong: `nothing answers at localhost:5173` (start the app), or `nothing has open
 after a minute (same network? the port?). The device at the right of the input has the same dot.
 
 **What is running** on a device, whoever started it (a capture, a trial's runs, a probe from an AI
-agent), turns a portal beside its entry in the list, and opens as a beam on the right when that
-entry is highlighted.
+agent), turns a portal beside its entry in the list, lights the entry's name, and opens as a beam
+on the right when that entry is highlighted. Everything Enter starts is marked this way the moment
+it is pressed, however long it takes. While it runs, the input line says so in place of what Enter
+does (`◎ advise running on k3x9q2ab`), and Enter won't start it again on that device until it
+answers: pressed again, it says `advise is already running on k3x9q2ab · its answer opens on the
+right`, and a line typed for it stays in the input with that reason. Other entries still run beside
+it, and the same entry on another device. A reload asked for isn't asked again while the device
+comes back, and an app typed in the input says `serving localhost:5173` until it is served.
 
 **The log** says what happened: a device connecting, reloading (`k3x9q2ab reloading · 10 s to come
 back` when asked, then `reloaded in 1.6 s`), coming back after its link dropped,

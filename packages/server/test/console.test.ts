@@ -1329,6 +1329,10 @@ describe('one list for everything', () => {
     h.hot('s');
     h.type('survey');
     h.key('return');
+    // A second while the first runs is refused, the line kept; once the first answers, it runs.
+    expect(info(h)).toContain('✗ survey is already running on ab12');
+    await settle();
+    h.key('return');
     h.key('down');
     h.key('return');
     await settle();
@@ -1783,6 +1787,75 @@ describe('the palette', () => {
     await settle();
     expect(h.printed().slice(-2)).toEqual(['✗ /probe media on cd34 failed', '  ⎿ the page went away']);
     expect(h.side().slice(-2)).toEqual(['✗ /probe media on cd34 failed', '    the page went away']);
+  });
+
+  it('marks any entry Enter starts as running, says so on the input line, and will not start it again until it answers', async () => {
+    const h = harness([dut('ab12')], { rows: 40 });
+    let done!: (v: unknown) => void;
+    run.mockImplementation((_c, _a, _p, cwd) => (cwd === undefined ? Promise.resolve({}) : new Promise((r) => (done = r))));
+    // styles has no letter: moved to, then Enter.
+    for (let i = 0; i < 3; i++) h.key('down');
+    expect(h.at()).toBe('styles');
+    h.key('return');
+    expect(named()).toEqual([['styles', {}]]);
+    // Its portal turns beside it, its beam is on the right, and the input says it runs in place of what Enter does.
+    expect(h.list().find((l) => l.includes('styles'))).toMatch(/styles +[◌○◎◉]/);
+    expect(h.side()[2]).toMatch(/^◎[━┈·✦✧]+[◌○◎◉] {2}0 s$/);
+    expect(info(h)).toMatch(/^ {2}> _ {2}[◌○◎◉] styles running on ab12$/);
+    // Enter again: said for a moment, and nothing more runs.
+    h.key('return');
+    expect(info(h)).toBe('  > _  styles is already running on ab12 · its answer opens on the right');
+    h.type('styles');
+    h.key('return');
+    expect(info(h)).toContain('✗ styles is already running on ab12');
+    expect(named()).toEqual([['styles', {}]]);
+    h.key('escape');
+    done({});
+    await settle();
+    expect(h.list().find((l) => l.includes('styles'))).toMatch(/styles +14:02$/);
+    expect(info(h)).toBe('  > _  enter runs styles');
+    h.key('return');
+    expect(named()).toEqual([['styles', {}], ['styles', {}]]);
+  });
+
+  it('runs one entry beside another, and the same entry on another device', () => {
+    const duts = [dut('ab12'), dut('cd34')];
+    const h = harness(duts);
+    duts.forEach(h.connect);
+    run.mockImplementation((_c, _a, _p, cwd) => (cwd === undefined ? Promise.resolve({}) : new Promise(() => {})));
+    h.hot('e');
+    h.hot('n');
+    h.key('tab');
+    h.hot('n');
+    expect(calls().map((c) => [(c[0] as { name: string }).name, c[4]])).toEqual([['errors', 'ab12'], ['network', 'ab12'], ['network', 'cd34']]);
+  });
+
+  it('will not reload a device again while the reload asked for comes back', () => {
+    const h = harness([dut('ab12')]);
+    h.hot('l');
+    h.hot('l');
+    expect(h.calls).toEqual(['reload ab12']);
+    expect(info(h)).toBe('  > _  ab12 is reloading · 10 s to come back');
+    h.advance(10_001);
+    h.hot('l');
+    expect(h.calls).toEqual(['reload ab12', 'reload ab12']);
+  });
+
+  it('says an app typed is being served until it is, and takes no second one meanwhile', async () => {
+    let served!: (why: string | null) => void;
+    const asked: string[] = [];
+    const h = harness([], { connect: (what) => (asked.push(what), new Promise((r) => (served = r))) });
+    h.type('5173');
+    h.key('return');
+    expect(info(h)).toMatch(/^ {2}> _ {2}[◌○◎◉] serving localhost:5173$/);
+    h.type('3000');
+    h.key('return');
+    expect(info(h)).toContain('✗ localhost:5173 is still being set up · type it again once it is served');
+    expect(asked).toEqual(['5173']);
+    served(null);
+    await settle();
+    h.key('return');
+    expect(asked).toEqual(['5173', '3000']);
   });
 
   it('will not start a capture or a trial on a device where one already runs', () => {
